@@ -283,13 +283,24 @@ test("the organizer mobile is held to the same rule as every other form", () => 
 
 // ── REQ-04 / REQ-05 / REQ-06 ────────────────────────────────────────────────
 
-test("student / guardian contact number is optional and blank is stored as null", () => {
-  for (const base of [schoolParticipant, collegeParticipant]) {
+test("school: student / guardian contact number is optional and blank is stored as null", () => {
+  for (const base of [schoolParticipant]) {
     assert.equal(participantSchema.parse(base).contactNumber, null);
     assert.equal(participantSchema.parse({ ...base, contactNumber: "" }).contactNumber, null);
     assert.equal(participantSchema.parse({ ...base, contactNumber: "   " }).contactNumber, null);
     assert.equal(participantSchema.parse({ ...base, contactNumber: null }).contactNumber, null);
     assert.equal(participantSchema.parse({ ...base, contactNumber: "9876543210" }).contactNumber, "9876543210");
+  }
+});
+
+test("college: no contact number is expected, and a stray one is dropped unvalidated", () => {
+  const r = participantSchema.safeParse(collegeParticipant);
+  assert.equal(r.success, true);
+  assert.equal("contactNumber" in r.data, false);
+  for (const stray of ["", "12345", "9876543210", null]) {
+    const s = participantSchema.safeParse({ ...collegeParticipant, contactNumber: stray });
+    assert.equal(s.success, true, String(stray));
+    assert.equal("contactNumber" in s.data, false, String(stray));
   }
 });
 

@@ -49,11 +49,13 @@ const optionalMatching = (re, message) =>
 // The browser sends a different payload per category: a school registration
 // carries only the short form's keys and course === 'SCHOOL_STUDENT'.
 
-// Shared by both categories.
+// contactNumber — 'Student / Guardian Contact Number': SCHOOL students only,
+// OPTIONAL. Blank is stored as null; anything typed must be a 10-digit Indian
+// mobile (6–9 first). The college form does not ask for it (it has Mobile and
+// a mandatory WhatsApp number), so a college payload never needs it and any
+// stray value is stripped rather than validated.
 //
-// contactNumber — 'Student / Guardian Contact Number', OPTIONAL. Blank is
-// stored as null; anything typed must be a 10-digit Indian mobile (6–9 first).
-//
+// Shared by both categories:
 // casteId — 'Category / Caste', REQUIRED: a Caste Master id, or the literal
 // OTHER_CASTE for the form's 'Other' (इतर) option, in which case
 // otherCasteName is required. Whether the id is a live, active caste needs the
@@ -70,7 +72,6 @@ const contactNumber = z
   });
 
 const casteFields = {
-  contactNumber,
   casteId: z.union(
     [z.literal(OTHER_CASTE), z.coerce.number().int().positive()],
     { errorMap: () => ({ message: "Category / caste is required" }) }
@@ -97,6 +98,7 @@ const schoolParticipant = z.object({
   course: z.literal("SCHOOL_STUDENT"),
   standard: z.enum(Array.from({ length: 12 }, (_, i) => String(i + 1))),
   parentGuardianName: required("Parent or guardian name"),
+  contactNumber,
   ...casteFields,
   declarationAccepted: z.literal(true),
 }).superRefine(casteRule);
