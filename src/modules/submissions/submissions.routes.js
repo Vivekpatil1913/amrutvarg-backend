@@ -11,7 +11,7 @@ import {
 import path from "path";
 import { env } from "../../config/env.js";
 import { isFormActive } from "../forms/forms.routes.js";
-import { participantSchema, organizerSchema, leaderSchema } from "../forms/submission.schema.js";
+import { participantSchema, organizerSchema, leaderSchema, OTHER_CASTE } from "../forms/submission.schema.js";
 import { resolveByName } from "../masters/geo.validate.js";
 import { scopeOf, scopeDistrictIds, assertInScope } from "../../lib/scope.js";
 import { audit } from "../../lib/audit.js";
@@ -65,6 +65,28 @@ async function assertVargExists(vargId) {
   if (!row) throw validation([{ field: "amrutVargId", message: "Selected Amrut Varg is no longer available" }]);
 }
 
+// The chosen caste must be a live, active Caste Master row. Its names at the
+// time are copied into the stored data so the record reads the same even if
+// the master is renamed or deleted later. Returns the data to store and the
+// values for the dedicated columns.
+async function withCaste(data) {
+  if (data.casteId === OTHER_CASTE) {
+    return {
+      data: { ...data, casteNameMr: "इतर", casteNameEn: "Other" },
+      columns: { contact_number: data.contactNumber ?? null, caste_id: null, other_caste_name: data.otherCasteName },
+    };
+  }
+  const caste = await queryOne(
+    `SELECT id, caste_name_mr, caste_name_en FROM caste_masters WHERE id = $1 AND is_active = TRUE`,
+    [data.casteId]
+  );
+  if (!caste) throw validation([{ field: "casteId", message: "Selected caste is no longer available" }]);
+  return {
+    data: { ...data, casteNameMr: caste.caste_name_mr, casteNameEn: caste.caste_name_en },
+    columns: { contact_number: data.contactNumber ?? null, caste_id: caste.id, other_caste_name: null },
+  };
+}
+
 function check(schema, data) {
   const parsed = schema.safeParse(data);
   if (!parsed.success) {
@@ -80,12 +102,14 @@ function check(schema, data) {
 router.post("/participants", publicSubmissionLimit, asyncHandler(async (req, res) => {
   if (!req.body || typeof req.body !== "object") throw new AppError("VALIDATION_ERROR", "Invalid form data", 422);
   await assertOpen("participant");
-  const data = check(participantSchema, req.body);
-  await assertVargExists(data.amrutVargId);
+  const parsed = check(participantSchema, req.body);
+  await assertVargExists(parsed.amrutVargId);
+  const { data, columns } = await withCaste(parsed);
 
   const [row] = await query(
-    `INSERT INTO form_submissions (form_type, data) VALUES ('participant', $1) RETURNING id, submitted_at`,
-    [JSON.stringify(data)]
+    `INSERT INTO form_submissions (form_type, data, contact_number, caste_id, other_caste_name)
+     VALUES ('participant', $1, $2, $3, $4) RETURNING id, submitted_at`,
+    [JSON.stringify(data), columns.contact_number, columns.caste_id, columns.other_caste_name]
   );
   return success(res, { id: row.id, submitted_at: row.submitted_at }, 201);
 }));
@@ -240,7 +264,7 @@ async function assertSubmissionInScope(user, row) {
 // varg is required here, and must be inside the caller's jurisdiction.
 router.post("/register-participant", requireStaff, asyncHandler(async (req, res) => {
   if (!req.body || typeof req.body !== "object") throw new AppError("VALIDATION_ERROR", "Invalid form data", 422);
-  const data = check(participantSchema, req.body);
+  const { data, columns } = await withCaste(check(participantSchema, req.body));
   if (!data.amrutVargId) throw validation([{ field: "amrutVargId", message: "Choose the Amrut Varg to register the student in" }]);
   const varg = await queryOne(
     `SELECT id, district_id FROM vargs WHERE id = $1 AND is_active = TRUE AND deleted_at IS NULL`,
@@ -250,9 +274,10 @@ router.post("/register-participant", requireStaff, asyncHandler(async (req, res)
   await assertInScope(req.user, { districtId: varg.district_id }, "You can only register students in your own jurisdiction's vargs");
 
   const [row] = await query(
-    `INSERT INTO form_submissions (form_type, data, status, notes)
-     VALUES ('participant', $1, 'reviewed', $2) RETURNING id, submitted_at`,
-    [JSON.stringify(data), `Registered by ${req.user.name} (${req.user.role})`]
+    `INSERT INTO form_submissions (form_type, data, status, notes, contact_number, caste_id, other_caste_name)
+     VALUES ('participant', $1, 'reviewed', $2, $3, $4, $5) RETURNING id, submitted_at`,
+    [JSON.stringify(data), `Registered by ${req.user.name} (${req.user.role})`,
+     columns.contact_number, columns.caste_id, columns.other_caste_name]
   );
   await audit(req, "participant.register", "submission", row.id, { varg: varg.id });
   return success(res, { id: row.id, submitted_at: row.submitted_at }, 201);

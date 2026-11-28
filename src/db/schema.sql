@@ -947,3 +947,35 @@ ALTER TABLE varg_activities ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAUL
   CONSTRAINT varg_activities_source_chk CHECK (source IN ('portal', 'import'));
 CREATE INDEX IF NOT EXISTS idx_varg_activities_institution
   ON varg_activities(district_id, LOWER(institution_name)) WHERE deleted_at IS NULL;
+
+-- ====================================================
+-- CASTE MASTER
+-- Bilingual list of the AMRUT target-group castes offered in the Student
+-- Registration form's "प्रवर्ग / जात" dropdown. Both names are required. The
+-- form adds its own 'Other' (इतर) option; that choice is stored as a NULL
+-- caste_id plus the typed other_caste_name, never as a row here.
+-- ====================================================
+
+CREATE TABLE IF NOT EXISTS caste_masters (
+  id             SERIAL PRIMARY KEY,
+  caste_name_mr  TEXT NOT NULL,
+  caste_name_en  TEXT NOT NULL,
+  is_active      BOOLEAN NOT NULL DEFAULT TRUE,
+  display_order  INTEGER NOT NULL DEFAULT 0,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT caste_masters_mr_chk CHECK (LENGTH(TRIM(caste_name_mr)) > 0),
+  CONSTRAINT caste_masters_en_chk CHECK (LENGTH(TRIM(caste_name_en)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_caste_masters_mr ON caste_masters (LOWER(TRIM(caste_name_mr)));
+CREATE UNIQUE INDEX IF NOT EXISTS uq_caste_masters_en ON caste_masters (LOWER(TRIM(caste_name_en)));
+CREATE INDEX IF NOT EXISTS idx_caste_masters_active ON caste_masters (is_active, display_order);
+
+-- Student registration: optional student / guardian contact number and the
+-- caste picked (or typed, for 'Other'). Also kept inside `data` with the
+-- caste's names at the time, so a later rename or delete of the master row
+-- never changes what the registration said.
+ALTER TABLE form_submissions ADD COLUMN IF NOT EXISTS contact_number TEXT;
+ALTER TABLE form_submissions ADD COLUMN IF NOT EXISTS caste_id INTEGER REFERENCES caste_masters(id) ON DELETE SET NULL;
+ALTER TABLE form_submissions ADD COLUMN IF NOT EXISTS other_caste_name TEXT;
+CREATE INDEX IF NOT EXISTS idx_submissions_caste ON form_submissions(caste_id);

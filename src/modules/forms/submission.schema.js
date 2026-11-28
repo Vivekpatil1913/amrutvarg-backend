@@ -49,6 +49,46 @@ const optionalMatching = (re, message) =>
 // The browser sends a different payload per category: a school registration
 // carries only the short form's keys and course === 'SCHOOL_STUDENT'.
 
+// Shared by both categories.
+//
+// contactNumber — 'Student / Guardian Contact Number', OPTIONAL. Blank is
+// stored as null; anything typed must be a 10-digit Indian mobile (6–9 first).
+//
+// casteId — 'Category / Caste', REQUIRED: a Caste Master id, or the literal
+// OTHER_CASTE for the form's 'Other' (इतर) option, in which case
+// otherCasteName is required. Whether the id is a live, active caste needs the
+// database and is checked in the route.
+export const OTHER_CASTE = "OTHER";
+export const OTHER_CASTE_MAX = 120;
+
+const contactNumber = z
+  .union([z.string(), z.null()])
+  .optional()
+  .transform((v) => (typeof v === "string" && v.trim() ? v.trim() : null))
+  .refine((v) => v === null || MOBILE.test(v), {
+    message: "Contact number must be a valid 10-digit mobile number",
+  });
+
+const casteFields = {
+  contactNumber,
+  casteId: z.union(
+    [z.literal(OTHER_CASTE), z.coerce.number().int().positive()],
+    { errorMap: () => ({ message: "Category / caste is required" }) }
+  ),
+  otherCasteName: z.string().trim().max(OTHER_CASTE_MAX, `Caste name cannot exceed ${OTHER_CASTE_MAX} characters`).optional(),
+};
+
+// 'Other' needs the typed name; a listed caste must not carry one.
+const casteRule = (v, ctx) => {
+  if (v.casteId === OTHER_CASTE) {
+    if (!v.otherCasteName) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["otherCasteName"], message: "Enter the caste name" });
+    }
+  } else {
+    v.otherCasteName = undefined;
+  }
+};
+
 const schoolParticipant = z.object({
   amrutVargId: z.number().int().positive().nullable().optional(),
   name: required("Name"),
@@ -57,8 +97,9 @@ const schoolParticipant = z.object({
   course: z.literal("SCHOOL_STUDENT"),
   standard: z.enum(Array.from({ length: 12 }, (_, i) => String(i + 1))),
   parentGuardianName: required("Parent or guardian name"),
+  ...casteFields,
   declarationAccepted: z.literal(true),
-});
+}).superRefine(casteRule);
 
 const collegeParticipant = z.object({
   amrutVargId: z.number().int().positive().nullable().optional(),
@@ -68,7 +109,10 @@ const collegeParticipant = z.object({
   gender: z.enum(GENDERS),
   dateOfBirth,
   bloodGroup: z.enum(["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]).optional().or(z.literal("")),
-  whatsappNumber: optionalMatching(MOBILE, "WhatsApp number must be a valid 10-digit mobile number"),
+  // Mandatory for a college student.
+  whatsappNumber: z.string({ required_error: "WhatsApp number is required" }).trim()
+    .min(1, "WhatsApp number is required")
+    .regex(MOBILE, "WhatsApp number must be a valid 10-digit mobile number"),
   email: optionalMatching(EMAIL, "Enter a valid email address"),
   course: z.enum(COLLEGE_COURSES),
   academicYear: z.coerce.number().int().min(1).max(4),
@@ -85,14 +129,27 @@ const collegeParticipant = z.object({
   emergencyContactName: required("Emergency contact name"),
   emergencyContactRelationship: required("Emergency contact relationship", 100),
   emergencyContactPhone: mobile("Emergency contact phone"),
+  ...casteFields,
   declarationAccepted: z.literal(true),
-}).refine(
-  (v) => !v.languagesKnown.includes("OTHER") || Boolean(v.otherLanguage),
-  { message: "Specify the other language", path: ["otherLanguage"] }
-);
+}).superRefine((v, ctx) => {
+  if (v.languagesKnown.includes("OTHER") && !v.otherLanguage) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["otherLanguage"], message: "Specify the other language" });
+  }
+  casteRule(v, ctx);
+});
 
-// Branch on the same signal the browser uses to build the payload.
-export const participantSchema = z.union([schoolParticipant, collegeParticipant]);
+// Branch on the same signal the browser uses to build the payload. A plain
+// union would report only "Invalid input" on failure; choosing the branch by
+// course first keeps each field's own message (e.g. an invalid contact number).
+export const participantSchema = z.custom().transform((v, ctx) => {
+  const branch = v && typeof v === "object" && v.course === "SCHOOL_STUDENT" ? schoolParticipant : collegeParticipant;
+  const r = branch.safeParse(v);
+  if (!r.success) {
+    r.error.issues.forEach((i) => ctx.addIssue(i));
+    return z.NEVER;
+  }
+  return r.data;
+});
 
 // ── Organizer ────────────────────────────────────────────────────────────────
 

@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { participantSchema, organizerSchema, leaderSchema } from "./submission.schema.js";
+import { participantSchema, organizerSchema, leaderSchema, OTHER_CASTE } from "./submission.schema.js";
 
 const ok = (schema, payload, label) => {
   const r = schema.safeParse(payload);
@@ -27,6 +27,7 @@ const schoolParticipant = {
   course: "SCHOOL_STUDENT",
   standard: "8",
   parentGuardianName: "रमेश पाटील",
+  casteId: 3,
   declarationAccepted: true,
 };
 
@@ -54,6 +55,7 @@ const collegeParticipant = {
   emergencyContactName: "अनिल देशमुख",
   emergencyContactRelationship: "वडील",
   emergencyContactPhone: "9812345678",
+  casteId: 1,
   declarationAccepted: true,
 };
 
@@ -99,7 +101,6 @@ test("leader payload passes", () => ok(leaderSchema, leader, "leader"));
 test("optional participant fields may be omitted entirely", () => {
   const minimal = { ...collegeParticipant };
   delete minimal.bloodGroup;
-  delete minimal.whatsappNumber;
   delete minimal.email;
   delete minimal.rollNumber;
   delete minimal.skills;
@@ -278,4 +279,61 @@ test("the organizer mobile is held to the same rule as every other form", () => 
   assert.equal(organizerSchema.safeParse({ ...organizer, mobile: "12345" }).success, false);
   assert.equal(organizerSchema.safeParse({ ...organizer, mobile: "1234567890" }).success, false);
   assert.equal(organizerSchema.safeParse({ ...organizer, mobile: "9123456789" }).success, true);
+});
+
+// ── REQ-04 / REQ-05 / REQ-06 ────────────────────────────────────────────────
+
+test("student / guardian contact number is optional and blank is stored as null", () => {
+  for (const base of [schoolParticipant, collegeParticipant]) {
+    assert.equal(participantSchema.parse(base).contactNumber, null);
+    assert.equal(participantSchema.parse({ ...base, contactNumber: "" }).contactNumber, null);
+    assert.equal(participantSchema.parse({ ...base, contactNumber: "   " }).contactNumber, null);
+    assert.equal(participantSchema.parse({ ...base, contactNumber: null }).contactNumber, null);
+    assert.equal(participantSchema.parse({ ...base, contactNumber: "9876543210" }).contactNumber, "9876543210");
+  }
+});
+
+test("a contact number that is given must be a 10-digit Indian mobile", () => {
+  for (const bad of ["12345", "1234567890", "5876543210", "98765432101", "98765abcde", "+919876543210"]) {
+    const r = participantSchema.safeParse({ ...schoolParticipant, contactNumber: bad });
+    assert.equal(r.success, false, bad);
+    assert.ok(r.error.issues.some((i) => i.path.join(".") === "contactNumber"), bad);
+  }
+});
+
+test("category / caste is mandatory", () => {
+  for (const base of [schoolParticipant, collegeParticipant]) {
+    const { casteId, ...rest } = base;
+    const r = participantSchema.safeParse(rest);
+    assert.equal(r.success, false);
+    assert.ok(r.error.issues.some((i) => i.path.join(".") === "casteId"));
+    rejects(participantSchema, { ...base, casteId: "" }, "blank caste");
+    rejects(participantSchema, { ...base, casteId: 0 }, "zero caste");
+    rejects(participantSchema, { ...base, casteId: "SOMETHING" }, "unknown caste token");
+  }
+});
+
+test("'Other' caste needs the typed caste name", () => {
+  const withName = participantSchema.parse({ ...schoolParticipant, casteId: OTHER_CASTE, otherCasteName: "  माझी जात  " });
+  assert.equal(withName.otherCasteName, "माझी जात");
+  for (const blank of [undefined, "", "   "]) {
+    const r = participantSchema.safeParse({ ...collegeParticipant, casteId: OTHER_CASTE, otherCasteName: blank });
+    assert.equal(r.success, false, String(blank));
+    assert.ok(r.error.issues.some((i) => i.path.join(".") === "otherCasteName"));
+  }
+  rejects(participantSchema, { ...schoolParticipant, casteId: OTHER_CASTE, otherCasteName: "x".repeat(121) }, "long caste name");
+});
+
+test("a listed caste drops any stray other-caste text", () => {
+  assert.equal(participantSchema.parse({ ...schoolParticipant, otherCasteName: "stray" }).otherCasteName, undefined);
+});
+
+test("a college student's WhatsApp number is mandatory and validated", () => {
+  const { whatsappNumber, ...rest } = collegeParticipant;
+  rejects(participantSchema, rest, "missing whatsapp");
+  rejects(participantSchema, { ...collegeParticipant, whatsappNumber: "" }, "blank whatsapp");
+  rejects(participantSchema, { ...collegeParticipant, whatsappNumber: "12345" }, "short whatsapp");
+  rejects(participantSchema, { ...collegeParticipant, whatsappNumber: "1234567890" }, "whatsapp not starting 6-9");
+  const r = participantSchema.safeParse({ ...collegeParticipant, whatsappNumber: "" });
+  assert.ok(r.error.issues.some((i) => i.path.join(".") === "whatsappNumber"));
 });

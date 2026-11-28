@@ -1,5 +1,5 @@
 import ExcelJS from "exceljs";
-import { activitySchema, FREQUENCIES, MAX } from "./activities.schema.js";
+import { importActivitySchema as activitySchema, FREQUENCIES, MAX } from "./activities.schema.js";
 import { AppError } from "../../lib/errors.js";
 
 // Bulk import of Amrut Varg activity records from an Excel (.xlsx) sheet.

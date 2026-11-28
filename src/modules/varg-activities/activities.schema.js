@@ -42,8 +42,11 @@ export const activitySchema = z.object({
   taluka: requiredText(MAX.taluka, "Taluka"),
   institution_name: requiredText(MAX.institution, "School / institution name"),
   incharge_name: requiredText(MAX.incharge, "Amrut Varg Pramukh name"),
-  incharge_mobile: z.string().trim().optional().default("")
-    .refine((v) => v === "" || /^[0-9]{10}$/.test(v), "Enter a valid 10-digit mobile number"),
+  // वर्गप्रमुखाचा संपर्क क्रमांक — mandatory on the public portal, and a
+  // 10-digit Indian mobile number (first digit 6–9).
+  incharge_mobile: z.string({ required_error: "Class head contact number is required" }).trim()
+    .min(1, "Class head contact number is required")
+    .regex(/^[6-9][0-9]{9}$/, "Enter a valid 10-digit mobile number"),
   participant_count: z.string().trim()
     .regex(/^\d+$/, "Enter the number of students as a whole number")
     .transform(Number)
@@ -52,6 +55,14 @@ export const activitySchema = z.object({
     errorMap: () => ({ message: "Choose Daily, Weekly or Monthly" }),
   }),
   description: z.string().trim().max(MAX.description, `Description cannot exceed ${MAX.description} characters`).optional().default(""),
+});
+
+// An officer's Excel import keeps the contact number optional, as its
+// template has always said: existing spreadsheets often lack it, and a
+// rejected row would lose the whole record.
+export const importActivitySchema = activitySchema.extend({
+  incharge_mobile: z.string().trim().optional().default("")
+    .refine((v) => v === "" || /^[0-9]{10}$/.test(v), "Enter a valid 10-digit mobile number"),
 });
 
 // Filters shared by the public repository, the admin list and the CSV export,

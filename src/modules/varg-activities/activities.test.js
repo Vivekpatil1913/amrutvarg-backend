@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activitySchema, filterSchema, csvCell, toCsv, MAX } from "./activities.schema.js";
+import { activitySchema, importActivitySchema, filterSchema, csvCell, toCsv, MAX } from "./activities.schema.js";
 
 // Multipart bodies arrive as strings.
 const VALID = {
@@ -17,7 +17,7 @@ const VALID = {
   taluka: "हवेली",
   institution_name: "जिल्हा परिषद शाळा, वाघोली",
   incharge_name: "सुनीता पाटील",
-  incharge_mobile: "",
+  incharge_mobile: "9876543210",
   participant_count: "42",
   frequency: "WEEKLY",
   description: "",
@@ -59,14 +59,17 @@ test("student count must be a positive whole number", () => {
   assert.ok(fieldsOf(parse({ participant_count: String(MAX.participants + 1) })).includes("participant_count"));
 });
 
-test("contact number is optional but must be a 10-digit mobile when given", () => {
-  assert.equal(parse({ incharge_mobile: "" }).success, true);
+test("class head contact number is mandatory and must be a 10-digit Indian mobile", () => {
   assert.equal(parse({ incharge_mobile: "9876543210" }).success, true);
-  // The PRD rule is exactly ten digits: /^[0-9]{10}$/.
-  assert.equal(parse({ incharge_mobile: "0123456789" }).success, true);
-  for (const bad of ["12345", "98765432101", "98765-4321", "+919876543"]) {
+  assert.equal(parse({ incharge_mobile: " 6123456789 " }).success, true);
+  for (const bad of ["", "   ", "0123456789", "5123456789", "12345", "98765432101", "98765-4321", "+919876543"]) {
     assert.ok(fieldsOf(parse({ incharge_mobile: bad })).includes("incharge_mobile"), bad);
   }
+  assert.ok(fieldsOf(activitySchema.safeParse({ ...VALID, incharge_mobile: undefined })).includes("incharge_mobile"));
+});
+
+test("an Excel import still accepts a blank contact number", () => {
+  assert.equal(importActivitySchema.safeParse({ ...VALID, incharge_mobile: "" }).success, true);
 });
 
 test("filters accept blanks and reject unknown frequencies", () => {

@@ -21,6 +21,7 @@ import directoryRoutes from "../modules/directory/directory.routes.js";
 import footerRoutes from "../modules/footer/footer.routes.js";
 import yashogathaRoutes from "../modules/yashogatha/yashogatha.routes.js";
 import formConfigRoutes from "../modules/forms/forms.routes.js";
+import casteRoutes from "../modules/castes/castes.routes.js";
 import { masterRouters } from "../modules/masters/masters.routes.js";
 import { publicRouter as melawaPublic, adminRouter as melawaAdmin } from "../modules/melawa/melawa.routes.js";
 import { publicRouter as grievancesPublic, adminRouter as grievancesAdmin } from "../modules/grievances/grievances.routes.js";
@@ -82,6 +83,7 @@ export function buildRouter() {
   router.use("/public/videos", publicOnly(videosRoutes));
   router.use("/public/podcasts", publicOnly(podcastsRoutes));
   router.use("/public/offices", publicOnly(officesRoutes));
+  router.use("/public/castes", publicOnly(casteRoutes));
 
   // Geographical masters: the same router serves the site's dropdowns and the
   // admin CRUD screens, mounted under both prefixes.
@@ -120,6 +122,7 @@ export function buildRouter() {
   router.use("/admin/videos", videosRoutes);
   router.use("/admin/podcasts", podcastsRoutes);
   router.use("/admin/offices", officesRoutes);
+  router.use("/admin/castes", casteRoutes);
   for (const key of MASTER_KEYS) {
     router.use(`/admin/masters/${key}`, masterRouters[key]);
   }
