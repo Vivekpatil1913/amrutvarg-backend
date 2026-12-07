@@ -155,6 +155,18 @@ test("rows outside the caller's jurisdiction are refused", () => {
   assert.ok(fieldsOf(check({}, { level: "none" })).includes("district"));
 });
 
+test("a district manager's blank division and district are read as their own", () => {
+  const satara = { level: "district", vibhagId: 2, districtId: 17 };
+  const r = check({ division: "", district: "", taluka: "कराड" }, satara);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.data.district_id, 17);
+  assert.equal(r.data.division_id, 2);
+  // A filled district is still checked, and another district still refused.
+  assert.match(check({ division: "", district: "Pune" }, satara).errors[0].message, /outside your jurisdiction/);
+  // Nobody else gets a default.
+  assert.ok(fieldsOf(check({ division: "", district: "" })).includes("division"));
+});
+
 test("student count and mobile follow the form's rules", () => {
   for (const bad of ["0", "-3", "2.5", "abc", "100001"]) {
     assert.ok(fieldsOf(check({ participant_count: bad })).includes("participant_count"), bad);

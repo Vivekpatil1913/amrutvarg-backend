@@ -88,6 +88,87 @@ const submitLimit = rateLimit({
   message: { error: { code: "RATE_LIMITED", message: "Too many submissions. Please try again later." } },
 });
 
+// The field, relationship and photo checks shared by the public form and the
+// admin panel. Returns { data, issues }; `data` is the parsed record when
+// there are no issues. `minPhotos` is how many photographs must come with it.
+async function checkActivity(body, files, { minPhotos = ACTIVITY_PHOTO.min } = {}) {
+  const parsed = activitySchema.safeParse(body ?? {});
+  const issues = parsed.success ? [] : issuesOf(parsed.error);
+
+  if (files.length < minPhotos) {
+    issues.push({ field: "photos", message: `Upload at least ${minPhotos} photograph${minPhotos === 1 ? "" : "s"}` });
+  }
+  for (const f of files) {
+    if (!(await hasAllowedImageSignature(f.path, { allowGif: false, expectedMime: f.mimetype }))) {
+      issues.push({ field: "photos", message: `${f.originalname} is not a valid JPG, PNG or WEBP image` });
+    }
+  }
+
+  if (parsed.success) {
+    const district = await queryOne(
+      `SELECT id, vibhag_id FROM districts WHERE id = $1 AND deleted_at IS NULL AND is_active = TRUE`,
+      [parsed.data.district_id]
+    );
+    if (!district) issues.push({ field: "district_id", message: "Choose a valid district" });
+    else if (district.vibhag_id !== parsed.data.division_id) {
+      issues.push({ field: "district_id", message: "The district does not belong to the chosen division" });
+    }
+    if (district && parsed.data.taluka_id) {
+      const taluka = await queryOne(
+        `SELECT name_mr, district_id FROM talukas WHERE id = $1 AND deleted_at IS NULL`,
+        [parsed.data.taluka_id]
+      );
+      if (!taluka || taluka.district_id !== district.id) {
+        issues.push({ field: "taluka", message: "The taluka does not belong to the chosen district" });
+      } else {
+        parsed.data.taluka = taluka.name_mr;
+      }
+    }
+  }
+  return { data: issues.length ? null : parsed.data, issues };
+}
+
+const photoEntries = (files) => files.map((f) => ({
+  url: `/uploads/activities/${f.filename}`,
+  originalName: f.originalname,
+  mimeType: f.mimetype,
+  size: f.size,
+}));
+
+// Writes a checked record and its public "कार्यरत अमृत वर्ग" listing in one
+// transaction, like an organiser's self-published listing: the school is live
+// under its division and district the moment the reporter sees the
+// confirmation, and administrators moderate afterwards.
+async function insertActivity(data, photos) {
+  return transaction(async (tx) => {
+    const geo = await tx.queryOne(
+      `SELECT d.name_mr AS district_mr, d.name_en AS district_en, v.name_mr AS vibhag_mr, v.name_en AS vibhag_en
+       FROM districts d JOIN vibhags v ON v.id = d.vibhag_id WHERE d.id = $1`,
+      [data.district_id]
+    );
+    const varg = await tx.queryOne(
+      `INSERT INTO vargs
+         (vibhag_mr, vibhag_en, district_mr, district_en, district_id, taluka, taluka_id,
+          school_name, coordinator_name, enrollment_count, is_active, status, source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, TRUE, 'PUBLISHED', 'activity')
+       RETURNING id, vibhag_mr, vibhag_en, district_mr, district_en, district_id,
+                 taluka, village, school_name, varg_name, coordinator_name, enrollment_count, status`,
+      [geo.vibhag_mr, geo.vibhag_en, geo.district_mr, geo.district_en, data.district_id,
+       data.taluka, data.taluka_id, data.institution_name, data.incharge_name, data.participant_count]
+    );
+    const row = await tx.queryOne(
+      `INSERT INTO varg_activities
+         (division_id, district_id, taluka_id, taluka, institution_name, incharge_name,
+          incharge_mobile, participant_count, frequency, description, photos, varg_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, created_at`,
+      [data.division_id, data.district_id, data.taluka_id, data.taluka, data.institution_name,
+       data.incharge_name, data.incharge_mobile, data.participant_count, data.frequency,
+       data.description, JSON.stringify(photos), varg.id]
+    );
+    return { row, varg };
+  });
+}
+
 publicRouter.post(
   "/",
   submitLimit,
@@ -96,87 +177,18 @@ publicRouter.post(
     const files = req.files ?? [];
     let data;
     try {
-      const parsed = activitySchema.safeParse(req.body ?? {});
-      const issues = parsed.success ? [] : issuesOf(parsed.error);
-
-      if (files.length < ACTIVITY_PHOTO.min) {
-        issues.push({ field: "photos", message: `Upload at least ${ACTIVITY_PHOTO.min} photograph${ACTIVITY_PHOTO.min === 1 ? "" : "s"}` });
-      }
-      for (const f of files) {
-        if (!(await hasAllowedImageSignature(f.path, { allowGif: false, expectedMime: f.mimetype }))) {
-          issues.push({ field: "photos", message: `${f.originalname} is not a valid JPG, PNG or WEBP image` });
-        }
-      }
-
-      if (parsed.success) {
-        const district = await queryOne(
-          `SELECT id, vibhag_id FROM districts WHERE id = $1 AND deleted_at IS NULL AND is_active = TRUE`,
-          [parsed.data.district_id]
-        );
-        if (!district) issues.push({ field: "district_id", message: "Choose a valid district" });
-        else if (district.vibhag_id !== parsed.data.division_id) {
-          issues.push({ field: "district_id", message: "The district does not belong to the chosen division" });
-        }
-        if (district && parsed.data.taluka_id) {
-          const taluka = await queryOne(
-            `SELECT name_mr, district_id FROM talukas WHERE id = $1 AND deleted_at IS NULL`,
-            [parsed.data.taluka_id]
-          );
-          if (!taluka || taluka.district_id !== district.id) {
-            issues.push({ field: "taluka", message: "The taluka does not belong to the chosen district" });
-          } else {
-            parsed.data.taluka = taluka.name_mr;
-          }
-        }
-      }
-      if (issues.length) throw validation(issues);
-      data = parsed.data;
+      const checked = await checkActivity(req.body, files);
+      if (checked.issues.length) throw validation(checked.issues);
+      data = checked.data;
     } catch (err) {
       await discard(files);
       throw err;
     }
 
-    const photos = files.map((f) => ({
-      url: `/uploads/activities/${f.filename}`,
-      originalName: f.originalname,
-      mimeType: f.mimetype,
-      size: f.size,
-    }));
-
-    // The report and its public "कार्यरत अमृत वर्ग" listing are written in one
-    // transaction, like an organiser's self-published listing: the school is
-    // live under its division and district the moment the reporter sees the
-    // confirmation, and administrators moderate afterwards.
     let row;
     let varg;
     try {
-      ({ row, varg } = await transaction(async (tx) => {
-        const geo = await tx.queryOne(
-          `SELECT d.name_mr AS district_mr, d.name_en AS district_en, v.name_mr AS vibhag_mr, v.name_en AS vibhag_en
-           FROM districts d JOIN vibhags v ON v.id = d.vibhag_id WHERE d.id = $1`,
-          [data.district_id]
-        );
-        const varg = await tx.queryOne(
-          `INSERT INTO vargs
-             (vibhag_mr, vibhag_en, district_mr, district_en, district_id, taluka, taluka_id,
-              school_name, coordinator_name, enrollment_count, is_active, status, source)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, TRUE, 'PUBLISHED', 'activity')
-           RETURNING id, vibhag_mr, vibhag_en, district_mr, district_en, district_id,
-                     taluka, village, school_name, varg_name, coordinator_name, enrollment_count, status`,
-          [geo.vibhag_mr, geo.vibhag_en, geo.district_mr, geo.district_en, data.district_id,
-           data.taluka, data.taluka_id, data.institution_name, data.incharge_name, data.participant_count]
-        );
-        const row = await tx.queryOne(
-          `INSERT INTO varg_activities
-             (division_id, district_id, taluka_id, taluka, institution_name, incharge_name,
-              incharge_mobile, participant_count, frequency, description, photos, varg_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id, created_at`,
-          [data.division_id, data.district_id, data.taluka_id, data.taluka, data.institution_name,
-           data.incharge_name, data.incharge_mobile, data.participant_count, data.frequency,
-           data.description, JSON.stringify(photos), varg.id]
-        );
-        return { row, varg };
-      }));
+      ({ row, varg } = await insertActivity(data, photoEntries(files)));
     } catch (err) {
       await discard(files);
       throw err;
@@ -497,6 +509,95 @@ function publishImportedListing(tx, vargId, userId) {
 }
 
 const idSchema = z.coerce.number().int().positive();
+
+// A district manager may file and edit records only in their own district,
+// and a division manager only in their own division's districts. The
+// division and district sent are checked, never trusted.
+async function assertPlaceInScope(user, data) {
+  await assertInScope(user, { districtId: data.district_id, divisionId: data.division_id },
+    "You can only manage activities in your own jurisdiction");
+}
+
+// POST /admin/varg-activities — an officer files a record from the admin
+// panel: the public form's rules, photographs included, confined to the
+// officer's jurisdiction. Entered by hand, so it is a Manual Entry.
+adminRouter.post("/", uploadActivityPhotos, asyncHandler(async (req, res) => {
+  const files = req.files ?? [];
+  let data;
+  try {
+    const checked = await checkActivity(req.body, files);
+    if (checked.issues.length) throw validation(checked.issues);
+    data = checked.data;
+    await assertPlaceInScope(req.user, data);
+  } catch (err) {
+    await discard(files);
+    throw err;
+  }
+  let created;
+  try {
+    created = await insertActivity(data, photoEntries(files));
+  } catch (err) {
+    await discard(files);
+    throw err;
+  }
+  await audit(req, "create", "varg_activities", created.row.id, {
+    district_id: data.district_id, institution_name: data.institution_name, photos: files.length,
+  });
+  return success(res, { id: created.row.id, submitted_at: created.row.created_at, varg: created.varg }, 201);
+}));
+
+// PUT /admin/varg-activities/:id — edits a record's details. Photographs are
+// added with POST /:id/photos. Both the record's current place and its new
+// one must be inside the officer's jurisdiction. A listing the record created
+// follows the new details.
+adminRouter.put("/:id", asyncHandler(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) throw notFound("Activity");
+  const row = await queryOne(
+    `SELECT id, district_id, division_id, varg_id FROM varg_activities WHERE id = $1 AND deleted_at IS NULL`,
+    [id.data]
+  );
+  if (!row) throw notFound("Activity");
+  await assertInScope(req.user, { districtId: row.district_id, divisionId: row.division_id });
+
+  const checked = await checkActivity(req.body, [], { minPhotos: 0 });
+  if (checked.issues.length) throw validation(checked.issues);
+  const data = checked.data;
+  await assertPlaceInScope(req.user, data);
+
+  const updated = await transaction(async (tx) => {
+    const r = await tx.queryOne(
+      `UPDATE varg_activities
+       SET division_id = $1, district_id = $2, taluka_id = $3, taluka = $4, institution_name = $5,
+           incharge_name = $6, incharge_mobile = $7, participant_count = $8, frequency = $9,
+           description = $10, updated_at = NOW()
+       WHERE id = $11 AND deleted_at IS NULL
+       RETURNING id`,
+      [data.division_id, data.district_id, data.taluka_id, data.taluka, data.institution_name,
+       data.incharge_name, data.incharge_mobile, data.participant_count, data.frequency,
+       data.description, id.data]
+    );
+    if (!r) throw notFound("Activity");
+    if (row.varg_id) {
+      await tx.query(
+        `UPDATE vargs v
+         SET vibhag_mr = g.vibhag_mr, vibhag_en = g.vibhag_en, district_mr = g.district_mr, district_en = g.district_en,
+             district_id = $2, taluka = $3, taluka_id = $4, school_name = $5, coordinator_name = $6,
+             enrollment_count = $7, updated_at = NOW()
+         FROM (SELECT d.name_mr AS district_mr, d.name_en AS district_en, vb.name_mr AS vibhag_mr, vb.name_en AS vibhag_en
+               FROM districts d JOIN vibhags vb ON vb.id = d.vibhag_id WHERE d.id = $2) g
+         WHERE v.id = $1 AND v.source = 'activity' AND v.deleted_at IS NULL`,
+        [row.varg_id, data.district_id, data.taluka, data.taluka_id, data.institution_name,
+         data.incharge_name, data.participant_count]
+      );
+    }
+    return tx.queryOne(`${SELECT} WHERE a.id = $1`, [id.data]);
+  });
+  await audit(req, "update", "varg_activities", id.data, {
+    district_id: data.district_id, institution_name: data.institution_name,
+  });
+  return success(res, updated);
+}));
 
 adminRouter.get("/:id", asyncHandler(async (req, res) => {
   const id = idSchema.safeParse(req.params.id);

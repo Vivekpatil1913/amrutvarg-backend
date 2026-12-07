@@ -150,7 +150,8 @@ export function indexMasters({ divisions = [], districts = [], talukas = [] }) {
   }
 
   const divisionById = new Map(divisions.map((d) => [d.id, d]));
-  return { divisionByName, districtsByName, talukasByDistrict, divisionById };
+  const districtById = new Map(districts.map((d) => [d.id, d]));
+  return { divisionByName, districtsByName, talukasByDistrict, divisionById, districtById };
 }
 
 // Whether a district is inside a scope from lib/scope.js scopeOf().
@@ -294,8 +295,13 @@ export function checkRow({ row, raw }, index, scope) {
     if (!errors.some((e) => e.field === field)) errors.push({ field, message });
   };
 
-  const divisionText = oneLine(raw.division);
-  const districtText = oneLine(raw.district);
+  // A district manager files only under their own district, so a blank
+  // Division or District cell is read as theirs; a filled one is still
+  // checked, and one naming another district is refused below.
+  const own = scope.level === "district" ? index.districtById?.get(Number(scope.districtId)) : null;
+  const ownDivision = own ? index.divisionById.get(own.vibhag_id) : null;
+  const divisionText = oneLine(raw.division) || (ownDivision ? ownDivision.name_mr : "");
+  const districtText = oneLine(raw.district) || (own ? own.name_mr : "");
   const talukaText = oneLine(raw.taluka);
 
   // Division, then the district within it, then the taluka within that —
