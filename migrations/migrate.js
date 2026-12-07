@@ -38,6 +38,9 @@ async function main() {
     const schema = readFileSync(resolve(__dir, "../src/db/schema.sql"), "utf-8");
     await appPool.query(schema);
     console.log("✓ Schema applied successfully");
+    const entrySource = readFileSync(resolve(__dir, "../src/db/entrySource.sql"), "utf-8");
+    await appPool.query(entrySource);
+    console.log("✓ Entry source columns applied");
   } finally {
     await appPool.end();
   }

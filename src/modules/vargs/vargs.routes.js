@@ -94,6 +94,9 @@ router.get(
       params.push(req.query.status);
       conditions.push(`status = $${params.length}`);
     }
+    // Bulk Imported (created by an Excel import) vs Manual Entry.
+    if (req.query.entry_source === "imported") conditions.push("is_imported = TRUE");
+    if (req.query.entry_source === "manual") conditions.push("is_imported = FALSE");
     if (["organizer", "admin", "activity"].includes(req.query.source)) {
       params.push(req.query.source);
       conditions.push(`source = $${params.length}`);

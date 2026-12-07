@@ -4,16 +4,23 @@ import rateLimit from "express-rate-limit";
 import { unlink } from "fs/promises";
 import { query, queryOne, transaction } from "../../db/pool.js";
 import { requireStaff } from "../../middleware/auth.js";
-import { uploadPhoto, hasAllowedImageSignature } from "../../middleware/upload.js";
+import { uploadPhoto, hasAllowedImageSignature, uploadImportSheet } from "../../middleware/upload.js";
 import {
-  asyncHandler, notFound, success, paginated, validation, AppError,
+  asyncHandler, notFound, success, paginated, validation, conflict, AppError,
 } from "../../lib/errors.js";
 import path from "path";
 import { env } from "../../config/env.js";
 import { isFormActive } from "../forms/forms.routes.js";
 import { participantSchema, organizerSchema, leaderSchema, OTHER_CASTE } from "../forms/submission.schema.js";
 import { resolveByName } from "../masters/geo.validate.js";
-import { scopeOf, scopeDistrictIds, assertInScope } from "../../lib/scope.js";
+import { scopeOf, scopeSql, scopeDistrictIds, assertInScope } from "../../lib/scope.js";
+import { summarise, publicRows } from "../varg-activities/activities.import.js";
+import {
+  STUDENT_TYPES, readStudentSheet, indexStudentMasters, checkStudentRows, buildStudentTemplate,
+} from "./students.import.js";
+import {
+  studentRecord, DuplicateIndex, loadExistingStudents, districtResolver,
+} from "./students.duplicates.js";
 import { audit } from "../../lib/audit.js";
 import { notify, responsibleFor } from "../notifications/notifications.service.js";
 
@@ -28,6 +35,10 @@ const listQuerySchema = z.object({
   status: z.union([z.enum(STATUSES), z.literal("")]).optional().default(""),
   search: z.string().trim().max(100).optional().default(""),
   trash: z.enum(["true", "false"]).optional().default("false"),
+  // "imported": created by an Excel bulk import; "manual": entered by hand.
+  entry_source: z.union([z.enum(["imported", "manual"]), z.literal("")]).optional().default(""),
+  // Participant registrations only: school or college students.
+  student_type: z.union([z.enum(["school", "college"]), z.literal("")]).optional().default(""),
 });
 const idSchema = z.string()
   .regex(/^[1-9]\d*$/, "A positive record ID is required")
@@ -99,6 +110,46 @@ function check(schema, data) {
   return parsed.data;
 }
 
+// ── Duplicate students ──────────────────────────────────────────────────────
+// The same rules as the Excel import (students.duplicates.js), applied to a
+// single registration so a duplicate cannot come in through the form either.
+// Run inside the insert's transaction, under the lock the import takes, so
+// two registrations of one student at once cannot both pass.
+
+const STUDENT_LOCK = `SELECT pg_advisory_xact_lock(hashtext('participant_registration'))`;
+
+async function districtsResolver(db) {
+  return districtResolver(await db.query(
+    `SELECT id, name_mr, name_en, former_names FROM districts WHERE deleted_at IS NULL`
+  ));
+}
+
+async function assertNotDuplicateStudent(db, data) {
+  const varg = data.amrutVargId
+    ? await db.queryOne(`SELECT id, district_id, taluka_id, taluka, school_name FROM vargs WHERE id = $1`, [data.amrutVargId])
+    : null;
+  const districtIdByName = await districtsResolver(db);
+  const rec = studentRecord(data, varg, { districtIdByName });
+  const dup = new DuplicateIndex(await loadExistingStudents(db, [rec], { districtIdByName })).find(rec);
+  if (dup) {
+    throw conflict(`हा विद्यार्थी आधीच नोंदणीकृत आहे. This student is already registered (${dup.reason}).`, "name");
+  }
+}
+
+// Inserts one participant registration after the duplicate check, in one
+// transaction. `extra` names status / notes for a staff registration.
+function insertParticipant(data, columns, { status = "new", notes = "" } = {}) {
+  return transaction(async (tx) => {
+    await tx.query(STUDENT_LOCK);
+    await assertNotDuplicateStudent(tx, data);
+    return tx.queryOne(
+      `INSERT INTO form_submissions (form_type, data, status, notes, contact_number, caste_id, other_caste_name)
+       VALUES ('participant', $1, $2, $3, $4, $5, $6) RETURNING id, submitted_at`,
+      [JSON.stringify(data), status, notes, columns.contact_number, columns.caste_id, columns.other_caste_name]
+    );
+  });
+}
+
 router.post("/participants", publicSubmissionLimit, asyncHandler(async (req, res) => {
   if (!req.body || typeof req.body !== "object") throw new AppError("VALIDATION_ERROR", "Invalid form data", 422);
   await assertOpen("participant");
@@ -106,11 +157,7 @@ router.post("/participants", publicSubmissionLimit, asyncHandler(async (req, res
   await assertVargExists(parsed.amrutVargId);
   const { data, columns } = await withCaste(parsed);
 
-  const [row] = await query(
-    `INSERT INTO form_submissions (form_type, data, contact_number, caste_id, other_caste_name)
-     VALUES ('participant', $1, $2, $3, $4) RETURNING id, submitted_at`,
-    [JSON.stringify(data), columns.contact_number, columns.caste_id, columns.other_caste_name]
-  );
+  const row = await insertParticipant(data, columns);
   return success(res, { id: row.id, submitted_at: row.submitted_at }, 201);
 }));
 
@@ -273,20 +320,144 @@ router.post("/register-participant", requireStaff, asyncHandler(async (req, res)
   if (!varg) throw validation([{ field: "amrutVargId", message: "Selected Amrut Varg is no longer available" }]);
   await assertInScope(req.user, { districtId: varg.district_id }, "You can only register students in your own jurisdiction's vargs");
 
-  const [row] = await query(
-    `INSERT INTO form_submissions (form_type, data, status, notes, contact_number, caste_id, other_caste_name)
-     VALUES ('participant', $1, 'reviewed', $2, $3, $4, $5) RETURNING id, submitted_at`,
-    [JSON.stringify(data), `Registered by ${req.user.name} (${req.user.role})`,
-     columns.contact_number, columns.caste_id, columns.other_caste_name]
-  );
+  const row = await insertParticipant(data, columns, {
+    status: "reviewed", notes: `Registered by ${req.user.name} (${req.user.role})`,
+  });
   await audit(req, "participant.register", "submission", row.id, { varg: varg.id });
   return success(res, { id: row.id, submitted_at: row.submitted_at }, 201);
+}));
+
+// ── Excel bulk import of student registrations ─────────────────────────────
+//
+//   GET  /import/template.xlsx?type=school|college   the sheet to fill, its
+//        Varg dropdown confined to the caller's jurisdiction
+//   POST /import/preview   (multipart: file, type, declaration=true)
+//        checks every row, duplicates included; writes nothing
+//   POST /import           checks again and imports the rows that pass
+//
+// Imported registrations are saved exactly as the public form would save
+// them, with is_imported = TRUE, status "reviewed" and the declaration set to
+// true: the importing officer confirms, once per file, that every student's
+// declaration / consent has been received.
+
+const typeOf = (req) => {
+  const type = String(req.body?.type ?? req.query.type ?? "");
+  if (!STUDENT_TYPES.includes(type)) {
+    throw validation([{ field: "type", message: "Choose the student type: school or college" }]);
+  }
+  return type;
+};
+
+async function loadStudentMasters(user) {
+  const params = [];
+  const where = scopeSql(user, { district: "v.district_id" }, params);
+  const [vargs, castes, districts, talukas] = await Promise.all([
+    query(
+      `SELECT v.id, v.varg_name, v.school_name, v.district_id, d.vibhag_id, v.taluka_id, v.taluka
+       FROM vargs v LEFT JOIN districts d ON d.id = v.district_id
+       WHERE v.deleted_at IS NULL AND ${where}
+       ORDER BY v.id`,
+      params
+    ),
+    query(`SELECT id, caste_name_mr, caste_name_en FROM caste_masters WHERE is_active = TRUE ORDER BY display_order, caste_name_mr`),
+    query(`SELECT id, vibhag_id, name_mr, name_en, former_names FROM districts
+           WHERE deleted_at IS NULL AND is_active = TRUE ORDER BY display_order, name_mr`),
+    query(`SELECT id, district_id, name_mr, name_en, former_names FROM talukas
+           WHERE deleted_at IS NULL AND is_active = TRUE ORDER BY display_order, name_mr`),
+  ]);
+  return { vargs, castes, districts, talukas };
+}
+
+// Reads and checks an uploaded sheet, then marks duplicates against the
+// saved registrations and the rows above in the same file. `db` is the pool
+// or the import's transaction.
+async function checkStudentUpload(req, db) {
+  const type = typeOf(req);
+  if (String(req.body?.declaration ?? "") !== "true") {
+    throw validation([{
+      field: "declaration",
+      message: "Confirm that the declaration / consent of every student has been received (मी खात्री देतो की या सर्व विद्यार्थ्यांचे घोषणापत्र/संमती प्राप्त झाली आहे)",
+    }]);
+  }
+  if (!req.file) throw validation([{ field: "file", message: "Choose an Excel (.xlsx) file to import" }]);
+  const { sheet, rows } = await readStudentSheet(type, req.file.buffer);
+  const masters = await loadStudentMasters(req.user);
+  const checked = checkStudentRows(type, rows, indexStudentMasters(masters), scopeOf(req.user));
+
+  const districtIdByName = districtResolver(masters.districts);
+  const ready = checked.filter((r) => r.data);
+  for (const r of ready) r.record = studentRecord(r.data, r.varg, { row: r.row, districtIdByName });
+  const existing = await loadExistingStudents(db, ready.map((r) => r.record), { districtIdByName });
+  const index = new DuplicateIndex(existing);
+  for (const r of ready) {
+    const dup = index.find(r.record);
+    if (dup) {
+      r.errors.push({ field: "name", kind: "duplicate", message: dup.message });
+      r.data = null;
+    } else {
+      index.add(r.record);
+    }
+  }
+  const casteById = new Map(masters.castes.map((c) => [c.id, c]));
+  return { type, file: req.file.originalname, sheet, checked, casteById };
+}
+
+router.get("/import/template.xlsx", requireStaff, asyncHandler(async (req, res) => {
+  const type = typeOf(req);
+  const buffer = await buildStudentTemplate(type, await loadStudentMasters(req.user));
+  res.set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.set("Content-Disposition", `attachment; filename="student-registration-${type}-import-template.xlsx"`);
+  res.set("Cache-Control", "no-store");
+  return res.send(buffer);
+}));
+
+router.post("/import/preview", requireStaff, uploadImportSheet, asyncHandler(async (req, res) => {
+  const { type, file, sheet, checked } = await checkStudentUpload(req, { query });
+  return success(res, { type, file, sheet, summary: summarise(checked), rows: publicRows(checked) });
+}));
+
+router.post("/import", requireStaff, uploadImportSheet, asyncHandler(async (req, res) => {
+  const notes = `Bulk imported from Excel by ${req.user.name} (${req.user.role})`;
+  const { type, file, sheet, checked, ids } = await transaction(async (tx) => {
+    // One student registration at a time (imports and single forms alike), so
+    // the same student cannot pass the duplicate check twice at once.
+    await tx.query(STUDENT_LOCK);
+    const result = await checkStudentUpload(req, tx);
+    const ids = [];
+    for (const r of result.checked.filter((x) => x.data)) {
+      const d = r.data;
+      const caste = d.casteId === OTHER_CASTE ? null : result.casteById.get(d.casteId);
+      const data = caste
+        ? { ...d, casteNameMr: caste.caste_name_mr, casteNameEn: caste.caste_name_en }
+        : { ...d, casteNameMr: "इतर", casteNameEn: "Other" };
+      const row = await tx.queryOne(
+        `INSERT INTO form_submissions
+           (form_type, data, status, notes, contact_number, caste_id, other_caste_name, is_imported)
+         VALUES ('participant', $1, 'reviewed', $2, $3, $4, $5, TRUE) RETURNING id`,
+        [JSON.stringify(data), notes, d.contactNumber ?? null, caste ? caste.id : null,
+         caste ? null : d.otherCasteName ?? null]
+      );
+      ids.push(row.id);
+    }
+    return { ...result, ids };
+  });
+
+  const summary = summarise(checked);
+  await audit(req, "participant.import", "submission", null, {
+    type, file, sheet, imported: ids.length, duplicates: summary.duplicates, failed: summary.failed, ids,
+  });
+  return success(res, {
+    type, file, sheet, imported: ids.length, ids, summary, rows: publicRows(checked),
+  }, ids.length ? 201 : 200);
 }));
 
 router.get("/", requireStaff, asyncHandler(async (req, res) => {
   const parsed = listQuerySchema.safeParse(req.query);
   if (!parsed.success) throw validation(parsed.error.issues.map((i) => ({ field: i.path.join("."), message: i.message })));
-  const { page, limit: pageSize, form_type: formType, status, search, trash: trashValue } = parsed.data;
+  const {
+    page, limit: pageSize, form_type: formType, status, search, trash: trashValue,
+    entry_source: entrySource, student_type: studentType,
+  } = parsed.data;
   const offset = (page - 1) * pageSize;
 
   const trash = trashValue === "true";
@@ -307,6 +478,10 @@ router.get("/", requireStaff, asyncHandler(async (req, res) => {
     params.push(`%${search}%`);
     conditions.push(`data::text ILIKE $${params.length}`);
   }
+  if (entrySource === "imported") conditions.push("is_imported = TRUE");
+  if (entrySource === "manual") conditions.push("is_imported = FALSE");
+  if (studentType === "school") conditions.push("form_type = 'participant' AND data->>'course' = 'SCHOOL_STUDENT'");
+  if (studentType === "college") conditions.push("form_type = 'participant' AND COALESCE(data->>'course', '') <> 'SCHOOL_STUDENT'");
 
   const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
   const [{ count }] = await query(`SELECT COUNT(*) AS count FROM form_submissions ${where}`, params);
@@ -317,7 +492,10 @@ router.get("/", requireStaff, asyncHandler(async (req, res) => {
             -- the leader form names its field leaderName, so 'name' alone left
             -- every leader row blank in the list
             COALESCE(data->>'name', data->>'leaderName') AS submitter_name,
-            submitted_at, updated_at
+            CASE WHEN form_type = 'participant'
+                 THEN CASE WHEN data->>'course' = 'SCHOOL_STUDENT' THEN 'school' ELSE 'college' END
+            END AS student_type,
+            is_imported, submitted_at, updated_at
      FROM form_submissions ${where}
      ORDER BY submitted_at DESC
      LIMIT $${params.length - 1} OFFSET $${params.length}`,

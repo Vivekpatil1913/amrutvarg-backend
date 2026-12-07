@@ -90,7 +90,7 @@ const casteRule = (v, ctx) => {
   }
 };
 
-const schoolParticipant = z.object({
+const schoolParticipantFields = z.object({
   amrutVargId: z.number().int().positive().nullable().optional(),
   name: required("Name"),
   gender: z.enum(GENDERS),
@@ -101,9 +101,10 @@ const schoolParticipant = z.object({
   contactNumber,
   ...casteFields,
   declarationAccepted: z.literal(true),
-}).superRefine(casteRule);
+});
+const schoolParticipant = schoolParticipantFields.superRefine(casteRule);
 
-const collegeParticipant = z.object({
+const collegeParticipantFields = z.object({
   amrutVargId: z.number().int().positive().nullable().optional(),
   name: required("Name"),
   mobile: mobile("Mobile"),
@@ -133,12 +134,34 @@ const collegeParticipant = z.object({
   emergencyContactPhone: mobile("Emergency contact phone"),
   ...casteFields,
   declarationAccepted: z.literal(true),
-}).superRefine((v, ctx) => {
+});
+const collegeRule = (v, ctx) => {
   if (v.languagesKnown.includes("OTHER") && !v.otherLanguage) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["otherLanguage"], message: "Specify the other language" });
   }
   casteRule(v, ctx);
-});
+};
+const collegeParticipant = collegeParticipantFields.superRefine(collegeRule);
+
+// ── Admin Excel bulk import ──────────────────────────────────────────────────
+// The same rules as the public form, field for field, with two differences:
+// the Amrut Varg is required (every imported student is placed in one), and a
+// college sheet does not carry academic year / semester, so they are optional.
+// The declaration is confirmed once for the whole sheet by the importing
+// officer and set to true on every row.
+export const schoolImportSchema = schoolParticipantFields
+  .extend({ amrutVargId: z.number().int().positive() })
+  .superRefine(casteRule);
+
+export const collegeImportSchema = collegeParticipantFields
+  .extend({
+    amrutVargId: z.number().int().positive(),
+    academicYear: z.coerce.number().int().min(1).max(4).optional(),
+    semester: z.coerce.number().int().min(1).max(4).optional(),
+  })
+  .superRefine(collegeRule);
+
+export { GENDERS, COLLEGE_COURSES, MOBILE, EMAIL, PIN, isRealDate, isPastDate };
 
 // Branch on the same signal the browser uses to build the payload. A plain
 // union would report only "Invalid input" on failure; choosing the branch by

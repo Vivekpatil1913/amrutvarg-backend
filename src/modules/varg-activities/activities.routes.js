@@ -34,6 +34,8 @@ function applyFilters(f, conditions, params) {
   if (f.frequency) { params.push(f.frequency); conditions.push(`a.frequency = $${params.length}`); }
   if (f.photo_status === "pending") conditions.push("jsonb_array_length(a.photos) = 0");
   if (f.photo_status === "added") conditions.push("jsonb_array_length(a.photos) > 0");
+  if (f.entry_source === "imported") conditions.push("a.is_imported = TRUE");
+  if (f.entry_source === "manual") conditions.push("a.is_imported = FALSE");
   if (f.search) {
     params.push(`%${f.search}%`);
     const n = params.length;
@@ -63,7 +65,9 @@ async function summaryOf(where, params) {
             COUNT(*) FILTER (WHERE a.frequency = 'DAILY')::int AS daily,
             COUNT(*) FILTER (WHERE a.frequency = 'WEEKLY')::int AS weekly,
             COUNT(*) FILTER (WHERE a.frequency = 'MONTHLY')::int AS monthly,
-            COUNT(*) FILTER (WHERE jsonb_array_length(a.photos) = 0)::int AS photo_pending
+            COUNT(*) FILTER (WHERE jsonb_array_length(a.photos) = 0)::int AS photo_pending,
+            COUNT(*) FILTER (WHERE a.is_imported)::int AS imported,
+            COUNT(*) FILTER (WHERE NOT a.is_imported)::int AS manual
      FROM varg_activities a WHERE ${where}`,
     params
   );
@@ -265,7 +269,7 @@ adminRouter.get("/export.csv", asyncHandler(async (req, res) => {
   const header = [
     "ID", "Division", "District", "Taluka", "School / Institution",
     "Amrut Varg Pramukh", "Pramukh Contact", "Students / Participants",
-    "Frequency", "Photographs", "Activity Description", "Status", "Submitted At",
+    "Frequency", "Photographs", "Activity Description", "Status", "Entry Source", "Submitted At",
   ];
   const body = rows.map((r) => [
     r.id,
@@ -280,6 +284,7 @@ adminRouter.get("/export.csv", asyncHandler(async (req, res) => {
     Array.isArray(r.photos) ? r.photos.length : 0,
     r.description,
     r.is_active ? "Active" : "Inactive",
+    r.is_imported ? "Bulk Imported" : "Manual Entry",
     new Date(r.created_at).toISOString(),
   ]);
   const stamp = new Date().toISOString().slice(0, 10);
@@ -389,16 +394,16 @@ async function loadMasters() {
   return { divisions, districts, talukas };
 }
 
-// Schools already on record in these districts, as duplicateKey → id. `db`
-// is the pool or a transaction.
+// Activity records already on record in these districts, as
+// duplicateKey → id. `db` is the pool or a transaction.
 async function recordedSchools(db, districtIds) {
   if (!districtIds.length) return new Map();
   const rows = await db.query(
-    `SELECT id, district_id, institution_name FROM varg_activities
+    `SELECT id, district_id, taluka, institution_name, incharge_mobile, frequency FROM varg_activities
      WHERE deleted_at IS NULL AND district_id = ANY($1::int[])`,
     [districtIds]
   );
-  return new Map(rows.map((r) => [duplicateKey(r.district_id, r.institution_name), r.id]));
+  return new Map(rows.map((r) => [duplicateKey(r), r.id]));
 }
 
 async function checkUpload(req) {
@@ -449,8 +454,8 @@ adminRouter.post("/import", uploadImportSheet, asyncHandler(async (req, res) => 
       const varg = await tx.queryOne(
         `INSERT INTO vargs
            (vibhag_mr, vibhag_en, district_mr, district_en, district_id, taluka, taluka_id,
-            school_name, coordinator_name, enrollment_count, is_active, status, source)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, FALSE, 'UNPUBLISHED', 'activity')
+            school_name, coordinator_name, enrollment_count, is_active, status, source, is_imported)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, FALSE, 'UNPUBLISHED', 'activity', TRUE)
          RETURNING id`,
         [g.vibhag_mr, g.vibhag_en, g.district_mr, g.district_en, data.district_id,
          data.taluka, data.taluka_id, data.institution_name, data.incharge_name, data.participant_count]
@@ -458,8 +463,8 @@ adminRouter.post("/import", uploadImportSheet, asyncHandler(async (req, res) => 
       const row = await tx.queryOne(
         `INSERT INTO varg_activities
            (division_id, district_id, taluka_id, taluka, institution_name, incharge_name,
-            incharge_mobile, participant_count, frequency, description, varg_id, is_active, source)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, FALSE, 'import')
+            incharge_mobile, participant_count, frequency, description, varg_id, is_active, source, is_imported)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, FALSE, 'import', TRUE)
          RETURNING id`,
         [data.division_id, data.district_id, data.taluka_id, data.taluka, data.institution_name,
          data.incharge_name, data.incharge_mobile, data.participant_count, data.frequency,
@@ -471,7 +476,9 @@ adminRouter.post("/import", uploadImportSheet, asyncHandler(async (req, res) => 
   });
 
   const summary = summarise(checked);
-  await audit(req, "import", "varg_activities", null, { file, sheet, imported: ids.length, skipped: summary.invalid, ids });
+  await audit(req, "import", "varg_activities", null, {
+    file, sheet, imported: ids.length, duplicates: summary.duplicates, failed: summary.failed, ids,
+  });
   return success(res, {
     file, sheet, imported: ids.length, skipped: summary.invalid, ids, summary, rows: publicRows(checked),
   }, ids.length ? 201 : 200);

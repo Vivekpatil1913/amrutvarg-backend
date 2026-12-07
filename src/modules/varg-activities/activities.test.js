@@ -68,12 +68,15 @@ test("class head contact number is mandatory and must be a 10-digit Indian mobil
   assert.ok(fieldsOf(activitySchema.safeParse({ ...VALID, incharge_mobile: undefined })).includes("incharge_mobile"));
 });
 
-test("an Excel import still accepts a blank contact number", () => {
-  assert.equal(importActivitySchema.safeParse({ ...VALID, incharge_mobile: "" }).success, true);
+test("an Excel import requires the contact number, like the form", () => {
+  assert.equal(importActivitySchema.safeParse({ ...VALID, incharge_mobile: "" }).success, false);
+  assert.equal(importActivitySchema.safeParse({ ...VALID, incharge_mobile: "9876543210" }).success, true);
 });
 
 test("filters accept blanks and reject unknown frequencies", () => {
-  assert.deepEqual(filterSchema.parse({}), { division_id: "", district_id: "", frequency: "", photo_status: "", search: "" });
+  assert.deepEqual(filterSchema.parse({}), { division_id: "", district_id: "", frequency: "", photo_status: "", search: "", entry_source: "" });
+  assert.equal(filterSchema.parse({ entry_source: "imported" }).entry_source, "imported");
+  assert.equal(filterSchema.safeParse({ entry_source: "excel" }).success, false);
   assert.equal(filterSchema.parse({ division_id: "3" }).division_id, 3);
   assert.equal(filterSchema.safeParse({ frequency: "YEARLY" }).success, false);
   assert.equal(filterSchema.parse({ photo_status: "pending" }).photo_status, "pending");

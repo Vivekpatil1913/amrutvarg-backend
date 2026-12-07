@@ -979,3 +979,7 @@ ALTER TABLE form_submissions ADD COLUMN IF NOT EXISTS contact_number TEXT;
 ALTER TABLE form_submissions ADD COLUMN IF NOT EXISTS caste_id INTEGER REFERENCES caste_masters(id) ON DELETE SET NULL;
 ALTER TABLE form_submissions ADD COLUMN IF NOT EXISTS other_caste_name TEXT;
 CREATE INDEX IF NOT EXISTS idx_submissions_caste ON form_submissions(caste_id);
+
+-- Entry source (Bulk Imported vs Manual Entry): is_imported on varg_activities,
+-- vargs and form_submissions lives in entrySource.sql, which migrations/migrate.js
+-- applies right after this file and the server applies on every start.

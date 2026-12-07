@@ -27,6 +27,7 @@ import { publicRouter as melawaPublic, adminRouter as melawaAdmin } from "../mod
 import { publicRouter as grievancesPublic, adminRouter as grievancesAdmin } from "../modules/grievances/grievances.routes.js";
 import { publicRouter as vargActivitiesPublic, adminRouter as vargActivitiesAdmin } from "../modules/varg-activities/activities.routes.js";
 import notificationsRoutes from "../modules/notifications/notifications.routes.js";
+import importReportRoutes from "../modules/imports/report.routes.js";
 import usersRoutes, { auditRouter } from "../modules/users/users.routes.js";
 import { MASTER_KEYS } from "../modules/masters/masters.config.js";
 import { query } from "../db/pool.js";
@@ -132,6 +133,7 @@ export function buildRouter() {
   router.use("/admin/grievances", grievancesAdmin);
   router.use("/admin/varg-activities", vargActivitiesAdmin);
   router.use("/admin/notifications", notificationsRoutes);
+  router.use("/admin/import-report.xlsx", importReportRoutes);
 
   // State level only
   router.use("/admin/users", usersRoutes);

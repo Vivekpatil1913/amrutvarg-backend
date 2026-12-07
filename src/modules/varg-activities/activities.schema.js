@@ -57,13 +57,10 @@ export const activitySchema = z.object({
   description: z.string().trim().max(MAX.description, `Description cannot exceed ${MAX.description} characters`).optional().default(""),
 });
 
-// An officer's Excel import keeps the contact number optional, as its
-// template has always said: existing spreadsheets often lack it, and a
-// rejected row would lose the whole record.
-export const importActivitySchema = activitySchema.extend({
-  incharge_mobile: z.string().trim().optional().default("")
-    .refine((v) => v === "" || /^[0-9]{10}$/.test(v), "Enter a valid 10-digit mobile number"),
-});
+// An officer's Excel import follows the public form's rules exactly, the
+// contact number included (वर्गप्रमुखाचा संपर्क क्रमांक is mandatory, 10
+// digits). Only the photographs are exempt; see activities.import.js.
+export const importActivitySchema = activitySchema;
 
 // Filters shared by the public repository, the admin list and the CSV export,
 // so an export always holds exactly the rows the list shows.
@@ -74,6 +71,8 @@ export const filterSchema = z.object({
   // "pending": no photograph yet (an import awaiting its photos).
   photo_status: z.union([z.literal(""), z.enum(["pending", "added"])]).optional().default(""),
   search: z.string().trim().max(200).optional().default(""),
+  // "imported": created by an Excel bulk import; "manual": entered by hand.
+  entry_source: z.union([z.literal(""), z.enum(["imported", "manual"])]).optional().default(""),
 });
 
 // One CSV cell. Quotes are doubled, and a value a spreadsheet would read as a

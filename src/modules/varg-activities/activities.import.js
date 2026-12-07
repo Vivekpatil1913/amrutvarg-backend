@@ -29,24 +29,28 @@ export const COLUMNS = [
   { key: "district", mr: "जिल्ह्याचे नाव", en: "District Name", required: true, width: 22, aliases: ["district"] },
   { key: "taluka", mr: "तालुक्याचे नाव", en: "Taluka Name", required: true, width: 22, aliases: ["taluka"] },
   {
-    key: "institution_name", mr: "शाळा / शैक्षणिक संस्थेचे नाव / ठिकाण", en: "School / Educational Institution Name / Place",
-    required: true, width: 40, aliases: ["school / institution", "school", "institution"],
+    key: "institution_name", mr: "शाळा / शैक्षणिक संस्थेचे नाव / ठिकाण", en: "School / Institute / Location Name",
+    required: true, width: 40,
+    aliases: ["school / institution", "school", "institution", "School / Educational Institution Name / Place"],
   },
   {
-    key: "incharge_name", mr: "अमृत वर्ग प्रमुखाचे नाव", en: "Name of Amrut Varg In-charge (Pramukh)",
-    required: true, width: 30, aliases: ["amrut varg pramukh", "pramukh", "in-charge"],
+    key: "incharge_name", mr: "अमृत वर्ग प्रमुखाचे नाव", en: "AMRUT Varg Head Name",
+    required: true, width: 30,
+    aliases: ["amrut varg pramukh", "pramukh", "in-charge", "Name of Amrut Varg In-charge (Pramukh)"],
   },
   {
-    key: "incharge_mobile", mr: "प्रमुखाचा संपर्क क्रमांक", en: "Contact Number of In-charge",
-    required: false, width: 20, aliases: ["pramukh contact", "mobile", "contact number"],
+    key: "incharge_mobile", mr: "वर्गप्रमुखाचा संपर्क क्रमांक", en: "Varg Head Contact Number",
+    required: true, width: 20,
+    aliases: ["pramukh contact", "mobile", "contact number", "प्रमुखाचा संपर्क क्रमांक", "Contact Number of In-charge"],
   },
   {
-    key: "participant_count", mr: "विद्यार्थी / सहभागी संख्या", en: "Number of Students / Participants",
-    required: true, width: 18, aliases: ["students / participants", "students", "participants"],
+    key: "participant_count", mr: "विद्यार्थी / सहभागी संख्या", en: "Student / Participant Count",
+    required: true, width: 18,
+    aliases: ["students / participants", "students", "participants", "Number of Students / Participants"],
   },
   {
-    key: "frequency", mr: "अमृत वर्गाची वारंवारता / स्वरूप", en: "Frequency / Format of Amrut Varg",
-    required: true, width: 20, aliases: ["frequency"],
+    key: "frequency", mr: "अमृत वर्गाची वारंवारता / स्वरूप", en: "Varg Frequency / Nature",
+    required: true, width: 20, aliases: ["frequency", "Frequency / Format of Amrut Varg"],
   },
   { key: "description", mr: "उपक्रमाचे वर्णन", en: "Activity Description", required: false, width: 50, aliases: ["description"] },
 ];
@@ -62,15 +66,18 @@ const FREQUENCY_EN = { DAILY: "Daily", WEEKLY: "Weekly", MONTHLY: "Monthly" };
 
 // ── Text helpers ────────────────────────────────────────────────────────────
 
+// Marathi (Devanagari) digits typed in a sheet read as ASCII digits.
+export const asciiDigits = (s) => String(s ?? "").replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x0966));
+
 // For comparing names: Unicode-normalised, case- and spacing-insensitive.
 export const norm = (s) => String(s ?? "").normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 
 // A header as typed: the required marker and an "(optional)" note are not
 // part of the name.
-const normHeader = (s) =>
+export const normHeader = (s) =>
   norm(String(s ?? "").replace(/\*/g, " ").replace(/\((optional|required|ऐच्छिक|आवश्यक)\)/gi, " "));
 
-const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+export const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
 const headerText = (c) => `${c.mr}\n${c.en}${c.required ? " *" : " (optional)"}`;
 
@@ -102,7 +109,7 @@ export function cellText(value) {
 // trunk prefix, so "+91 98765-43210" reads as 9876543210. Anything else is
 // left for the schema to reject.
 export function normaliseMobile(raw) {
-  const s = String(raw ?? "").replace(/[\s\-().]/g, "");
+  const s = asciiDigits(raw).replace(/[\s\-().]/g, "");
   if (/^\+?91\d{10}$/.test(s)) return s.slice(-10);
   if (/^0\d{10}$/.test(s)) return s.slice(1);
   return s;
@@ -168,7 +175,7 @@ export function mastersInScope({ divisions, districts, talukas }, scope) {
 
 // ── Reading the sheet ───────────────────────────────────────────────────────
 
-const fileError = (message) => new AppError("VALIDATION_ERROR", message, 422, [{ field: "file", message }]);
+export const fileError = (message) => new AppError("VALIDATION_ERROR", message, 422, [{ field: "file", message }]);
 
 // The sum of the sizes a zip's central directory declares for its entries,
 // or null when the bytes are not a readable zip. Read before the workbook is
@@ -200,12 +207,16 @@ const NOT_XLSX = "This is not an Excel workbook (.xlsx). Open it in Excel and us
  * each row is { row: <Excel row number>, raw: { <column key>: text } }.
  * Blank rows are skipped. Problems with the file as a whole — not a workbook,
  * a required column missing, too many rows — throw a 422 naming the file.
+ *
+ * Shared by every Excel import: `columns` lists { key, en, required },
+ * `keyFor` maps a header cell's text to a column key, `dataSheet` is the
+ * preferred sheet name and `skipSheets` the helper sheets never read as data.
  */
-export async function readSheet(buffer) {
-  if (!buffer?.length || buffer.readUInt32LE(0) !== 0x04034b50) throw fileError(NOT_XLSX);
+export async function readWorkbookRows(buffer, { columns, keyFor, dataSheet, skipSheets = [], maxRows = IMPORT_MAX_ROWS }) {
+  if (!buffer?.length || buffer.length < 4 || buffer.readUInt32LE(0) !== 0x04034b50) throw fileError(NOT_XLSX);
   const unpacked = zipUnpackedSize(buffer);
   if (unpacked == null) throw fileError(NOT_XLSX);
-  if (unpacked > MAX_UNPACKED_BYTES) throw fileError("The workbook is too large to import. Keep to one sheet of at most 1,000 rows.");
+  if (unpacked > MAX_UNPACKED_BYTES) throw fileError(`The workbook is too large to import. Keep to one sheet of at most ${maxRows.toLocaleString("en-IN")} rows.`);
 
   const wb = new ExcelJS.Workbook();
   try {
@@ -213,21 +224,22 @@ export async function readSheet(buffer) {
   } catch {
     throw fileError(NOT_XLSX);
   }
-  const ws = wb.getWorksheet(SHEET.data)
-    ?? wb.worksheets.find((w) => ![SHEET.guide, SHEET.lists].includes(w.name))
+  const ws = wb.getWorksheet(dataSheet)
+    ?? wb.worksheets.find((w) => !skipSheets.includes(w.name))
     ?? wb.worksheets[0];
   if (!ws) throw fileError("The workbook has no sheets.");
 
+  const byKey = Object.fromEntries(columns.map((c) => [c.key, c]));
   const columnOf = {};
   const repeated = [];
   ws.getRow(1).eachCell({ includeEmpty: false }, (cell, col) => {
-    const key = columnKeyFor(cellText(cell.value));
+    const key = keyFor(cellText(cell.value));
     if (!key) return;
-    if (columnOf[key]) repeated.push(COLUMN[key].en);
+    if (columnOf[key]) repeated.push(byKey[key].en);
     else columnOf[key] = col;
   });
   if (repeated.length) throw fileError(`These columns appear more than once: ${repeated.join(", ")}.`);
-  const missing = COLUMNS.filter((c) => c.required && !columnOf[c.key]);
+  const missing = columns.filter((c) => c.required && !columnOf[c.key]);
   if (missing.length) {
     throw fileError(
       `Required column${missing.length === 1 ? "" : "s"} missing from row 1 of sheet "${ws.name}": ` +
@@ -241,28 +253,33 @@ export async function readSheet(buffer) {
     if (number === 1 || tooMany) return;
     const raw = {};
     let blank = true;
-    for (const c of COLUMNS) {
+    for (const c of columns) {
       const text = columnOf[c.key] ? cellText(excelRow.getCell(columnOf[c.key]).value) : "";
       raw[c.key] = text;
       if (text.trim()) blank = false;
     }
     if (blank) return;
-    if (rows.length === IMPORT_MAX_ROWS) { tooMany = true; return; }
+    if (rows.length === maxRows) { tooMany = true; return; }
     rows.push({ row: number, raw });
   });
-  if (tooMany) throw fileError(`The sheet has more than ${IMPORT_MAX_ROWS.toLocaleString("en-IN")} rows. Split it into smaller files.`);
+  if (tooMany) throw fileError(`The sheet has more than ${maxRows.toLocaleString("en-IN")} rows. Split it into smaller files.`);
   if (!rows.length) throw fileError(`Sheet "${ws.name}" has no data rows under the header.`);
   return { sheet: ws.name, rows };
 }
+
+export const readSheet = (buffer) =>
+  readWorkbookRows(buffer, { columns: COLUMNS, keyFor: columnKeyFor, dataSheet: SHEET.data, skipSheets: [SHEET.guide, SHEET.lists] });
 
 // ── Checking rows ───────────────────────────────────────────────────────────
 
 // Schema paths that are named differently from the sheet's columns.
 const FIELD_OF_PATH = { division_id: "division", district_id: "district", taluka_id: "taluka" };
 
-// The key that makes two rows the same school: a district and an
-// institution name.
-export const duplicateKey = (districtId, institution) => `${districtId}|${norm(institution)}`;
+// The key that makes two reports the same: District + Taluka + School /
+// Location name + Varg Head contact number + frequency. Names are compared
+// trimmed and case-insensitively; the contact number as its 10 digits.
+export const duplicateKey = ({ district_id, taluka, institution_name, incharge_mobile, frequency }) =>
+  [district_id, norm(taluka), norm(institution_name), normaliseMobile(incharge_mobile), String(frequency ?? "").toUpperCase()].join("|");
 
 /**
  * Resolves and validates one row. Returns
@@ -322,7 +339,7 @@ export function checkRow({ row, raw }, index, scope) {
     institution_name: oneLine(raw.institution_name),
     incharge_name: oneLine(raw.incharge_name),
     incharge_mobile: normaliseMobile(raw.incharge_mobile),
-    participant_count: String(raw.participant_count ?? "").trim(),
+    participant_count: asciiDigits(raw.participant_count).trim(),
     frequency: normaliseFrequency(raw.frequency),
     description: String(raw.description ?? "").trim(),
   });
@@ -341,7 +358,7 @@ export function checkRow({ row, raw }, index, scope) {
     institution_name: oneLine(raw.institution_name),
     incharge_name: oneLine(raw.incharge_name),
     incharge_mobile: normaliseMobile(raw.incharge_mobile),
-    participant_count: String(raw.participant_count ?? "").trim(),
+    participant_count: asciiDigits(raw.participant_count).trim(),
     frequency: FREQUENCY_EN[frequency] ?? frequency,
     description: String(raw.description ?? "").trim(),
   };
@@ -359,19 +376,27 @@ export const checkRows = (rows, index, scope) => rows.map((r) => checkRow(r, ind
 export const districtIdsOf = (checked) => [...new Set(checked.filter((r) => r.data).map((r) => r.data.district_id))];
 
 /**
- * Marks repeats among the rows that passed: a school listed twice in the
+ * Marks repeats among the rows that passed: a report listed twice in the
  * sheet, or one already on record (`existing`: Map of duplicateKey → id).
+ * A duplicate's error carries kind "duplicate", so the summary can tell a
+ * skipped duplicate from a row that failed validation.
  */
 export function markDuplicates(checked, existing = new Map()) {
   const seen = new Map();
   for (const r of checked) {
     if (!r.data) continue;
-    const key = duplicateKey(r.data.district_id, r.data.institution_name);
+    const key = duplicateKey(r.data);
     if (existing.has(key)) {
-      r.errors.push({ field: "institution_name", message: `Already recorded in ${r.values.district} (record #${existing.get(key)}).` });
+      r.errors.push({
+        field: "institution_name", kind: "duplicate",
+        message: `Duplicate: already recorded (record #${existing.get(key)}) with the same district, taluka, school, contact number and frequency.`,
+      });
       r.data = null;
     } else if (seen.has(key)) {
-      r.errors.push({ field: "institution_name", message: `Same school as row ${seen.get(key)} of this sheet.` });
+      r.errors.push({
+        field: "institution_name", kind: "duplicate",
+        message: `Duplicate of row ${seen.get(key)} in this sheet (same district, taluka, school, contact number and frequency).`,
+      });
       r.data = null;
     } else {
       seen.set(key, r.row);
@@ -379,9 +404,15 @@ export function markDuplicates(checked, existing = new Map()) {
   }
 }
 
+// A row skipped only because it repeats another is a duplicate; any other
+// problem makes it a failed (validation) row.
+export const isDuplicateRow = (r) => r.errors.length > 0 && r.errors.every((e) => e.kind === "duplicate");
+
 export function summarise(checked) {
   const valid = checked.filter((r) => r.data).length;
-  return { total: checked.length, valid, invalid: checked.length - valid };
+  const duplicates = checked.filter(isDuplicateRow).length;
+  const invalid = checked.length - valid;
+  return { total: checked.length, valid, invalid, duplicates, failed: invalid - duplicates };
 }
 
 // What the preview and the result return: no internal `data`.
@@ -395,7 +426,7 @@ const OPTIONAL_FILL = "FFF1F5F9";
 const thin = { style: "thin", color: { argb: "FFCFD9E8" } };
 const BORDER = { top: thin, left: thin, bottom: thin, right: thin };
 
-const colLetter = (n) => {
+export const colLetter = (n) => {
   let s = "";
   for (let x = n; x > 0; x = Math.floor((x - 1) / 26)) s = String.fromCharCode(65 + ((x - 1) % 26)) + s;
   return s;
@@ -405,9 +436,9 @@ const RULES = {
   division: "Choose from the dropdown (names on the Lists sheet). English or Marathi name.",
   district: "Choose from the dropdown. Must belong to the division on the same row.",
   taluka: "Where the Lists sheet names the district's talukas, use one of those; otherwise type the taluka name.",
-  institution_name: `Up to ${MAX.institution} characters. Each school can be recorded once per district.`,
+  institution_name: `Up to ${MAX.institution} characters. A row is a duplicate when district, taluka, school, contact number and frequency all match an existing record.`,
   incharge_name: `Up to ${MAX.incharge} characters.`,
-  incharge_mobile: "Optional. Exactly 10 digits when given (+91 / 0 prefix and spaces are removed).",
+  incharge_mobile: "Required. A 10-digit mobile number starting 6–9 (+91 / 0 prefix and spaces are removed).",
   participant_count: `Whole number from 1 to ${MAX.participants.toLocaleString("en-IN")}.`,
   frequency: "Daily, Weekly or Monthly (दैनिक, साप्ताहिक, मासिक).",
   description: `Optional. Up to ${MAX.description} characters.`,

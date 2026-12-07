@@ -1,5 +1,6 @@
 import { createApp } from "./app.js";
 import { checkConnection, pool } from "./db/pool.js";
+import { ensureSchema } from "./db/ensureSchema.js";
 import { ensureMasters } from "./modules/masters/masters.seed.js";
 import { ensureCastes } from "./modules/castes/castes.seed.js";
 import { env } from "./config/env.js";
@@ -14,6 +15,7 @@ import path from "path";
 
 async function main() {
   await checkConnection();
+  await ensureSchema();
   await ensureMasters();
   await ensureCastes();
 

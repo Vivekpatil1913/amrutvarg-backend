@@ -38,7 +38,7 @@ const RAW = {
   taluka: "Haveli",
   institution_name: "जिल्हा परिषद शाळा, वाघोली",
   incharge_name: "सुनीता पाटील",
-  incharge_mobile: "",
+  incharge_mobile: "9876543210",
   participant_count: "42",
   frequency: "Weekly",
   description: "",
@@ -54,6 +54,9 @@ test("headers are matched in Marathi, English, the template's form and the CSV e
   assert.equal(columnKeyFor("  division  name "), "division");
   assert.equal(columnKeyFor("विभागाचे नाव\nDivision Name *"), "division");
   assert.equal(columnKeyFor("Contact Number of In-charge (optional)"), "incharge_mobile");
+  assert.equal(columnKeyFor("वर्गप्रमुखाचा संपर्क क्रमांक"), "incharge_mobile");
+  assert.equal(columnKeyFor("Varg Head Contact Number *"), "incharge_mobile");
+  assert.equal(columnKeyFor("Varg Frequency / Nature"), "frequency");
   assert.equal(columnKeyFor("School / Institution"), "institution_name");
   assert.equal(columnKeyFor("Amrut Varg Pramukh"), "incharge_name");
   assert.equal(columnKeyFor("Students / Participants"), "participant_count");
@@ -80,6 +83,7 @@ test("mobile numbers lose spacing and the +91 / 0 prefix", () => {
   assert.equal(normaliseMobile("919876543210"), "9876543210");
   assert.equal(normaliseMobile("09876543210"), "9876543210");
   assert.equal(normaliseMobile("12345"), "12345");
+  assert.equal(normaliseMobile("९८७६५ ४३२१०"), "9876543210", "Marathi digits");
 });
 
 test("frequency accepts English or Marathi in any case", () => {
@@ -112,11 +116,11 @@ test("every field the form requires is required in the sheet", () => {
   }
 });
 
-test("the form's optional fields may be blank", () => {
-  const r = check({ incharge_mobile: "", description: "" });
+test("the form's optional fields may be blank; the contact number may not", () => {
+  const r = check({ description: "" });
   assert.deepEqual(r.errors, []);
-  assert.equal(r.data.incharge_mobile, "");
   assert.equal(r.data.description, "");
+  assert.ok(fieldsOf(check({ incharge_mobile: "" })).includes("incharge_mobile"));
 });
 
 test("whitespace-only cells count as empty", () => {
@@ -158,6 +162,7 @@ test("student count and mobile follow the form's rules", () => {
   assert.equal(check({ participant_count: "100000" }).data.participant_count, 100000);
   assert.equal(check({ incharge_mobile: "+91 98765 43210" }).data.incharge_mobile, "9876543210");
   assert.ok(fieldsOf(check({ incharge_mobile: "12345" })).includes("incharge_mobile"));
+  assert.equal(check({ participant_count: "४२" }).data.participant_count, 42, "Marathi digits");
   assert.ok(fieldsOf(check({ frequency: "Fortnightly" })).includes("frequency"));
 });
 
@@ -173,19 +178,25 @@ test("errors are listed in column order, one per column", () => {
   assert.equal(r.errors[0].message, "Division is required");
 });
 
-test("a school repeated in the sheet or already on record is skipped", () => {
+test("a report repeated in the sheet or already on record is skipped as a duplicate", () => {
   const rows = [
     { row: 2, raw: { ...RAW } },
-    { row: 3, raw: { ...RAW, institution_name: "  जिल्हा परिषद  शाळा, वाघोली " } },
+    { row: 3, raw: { ...RAW, institution_name: "  जिल्हा परिषद  शाळा, वाघोली ", incharge_mobile: "+91 98765 43210" } },
     { row: 4, raw: { ...RAW, institution_name: "New School" } },
     { row: 5, raw: { ...RAW, institution_name: "Recorded School" } },
+    // Same school, another contact or frequency: a different report.
+    { row: 6, raw: { ...RAW, incharge_mobile: "9123456780" } },
+    { row: 7, raw: { ...RAW, frequency: "Daily" } },
+    { row: 8, raw: { ...RAW, incharge_name: "" } },
   ];
   const checked = checkRows(rows, INDEX, STATE);
-  markDuplicates(checked, new Map([[duplicateKey(16, "recorded school"), 9]]));
-  assert.deepEqual(checked.map((r) => Boolean(r.data)), [true, false, true, false]);
+  const recorded = { district_id: 16, taluka: "हवेली", institution_name: "recorded school", incharge_mobile: "9876543210", frequency: "WEEKLY" };
+  markDuplicates(checked, new Map([[duplicateKey(recorded), 9]]));
+  assert.deepEqual(checked.map((r) => Boolean(r.data)), [true, false, true, false, true, true, false]);
   assert.match(checked[1].errors[0].message, /row 2/);
+  assert.equal(checked[1].errors[0].kind, "duplicate");
   assert.match(checked[3].errors[0].message, /#9/);
-  assert.deepEqual(summarise(checked), { total: 4, valid: 2, invalid: 2 });
+  assert.deepEqual(summarise(checked), { total: 7, valid: 4, invalid: 3, duplicates: 2, failed: 1 });
   assert.equal("data" in publicRows(checked)[0], false, "internal data never leaves the server");
 });
 
@@ -238,8 +249,8 @@ test("a filled template reads back, skipping blank rows", async () => {
 test("a sheet with its own header wording and column order is read", async () => {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Sheet1");
-  ws.addRow(["Frequency", "School", "Pramukh", "Students", "Taluka", "District", "Division"]);
-  ws.addRow(["Monthly", "ZP School", "A. Kale", 30, "Maval", "Pune", "Pune"]);
+  ws.addRow(["Frequency", "School", "Pramukh", "Students", "Taluka", "District", "Division", "Mobile"]);
+  ws.addRow(["Monthly", "ZP School", "A. Kale", 30, "Maval", "Pune", "Pune", "9876543210"]);
   const { rows } = await readSheet(Buffer.from(await wb.xlsx.writeBuffer()));
   const [r] = checkRows(rows, INDEX, STATE);
   assert.deepEqual(r.errors, []);
