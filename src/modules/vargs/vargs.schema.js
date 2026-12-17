@@ -15,10 +15,14 @@ export const MAX = {
   geo: 100,
   village: 120,
   school: 300,
+  location: 200,
   varg: 200,
   coordinator: 200,
   enrollment: 100000,
 };
+
+// Indian mobile: ten digits, starting 6-9 — the rule the public forms use.
+export const MOBILE = /^[6-9]\d{9}$/;
 
 // Trimmed before the length is measured, so "   " is an empty value rather
 // than a three-character one — which is what a bare .min(1) used to call it,
@@ -63,8 +67,15 @@ export const vargSchema = z.object({
   village: optionalText(MAX.village, "Village name"),
 
   school_name: requiredText(MAX.school, "School name"),
+  // Where the varg meets, when that is not simply the school (a hall, a
+  // temple, a ground). Optional: most vargs meet at the school itself.
+  location_name: optionalText(MAX.location, "Location name"),
+  // Kept: a self-published listing is registered under its varg name, and the
+  // public cards show it in place of the school name.
   varg_name: optionalText(MAX.varg, "Varg name"),
   coordinator_name: optionalText(MAX.coordinator, "Coordinator name"),
+  coordinator_mobile: z.string().trim().optional().default("")
+    .refine((v) => v === "" || MOBILE.test(v), "Enter a valid 10-digit mobile number starting with 6-9"),
 
   enrollment_count: z.number().int().min(0).max(MAX.enrollment).optional().default(0),
   is_active: z.boolean().optional().default(true),
@@ -81,3 +92,41 @@ export const vargSchema = z.object({
     .default("")
     .refine((v) => v === "" || isSafeHttpUrl(v), "Enter a complete http:// or https:// address"),
 });
+
+// Reads the body of a create or update.
+//
+// The admin form posts multipart/form-data so the photographs travel with the
+// record in one request: the fields as one JSON document in `data`, and the
+// photographs already on the record that are to stay, as a JSON list of their
+// URLs, in `keep_photos`. A plain JSON body — the list page's Active toggle —
+// is the fields themselves, and says nothing about photographs.
+//
+// Returns { fields, keep, issues }. `keep` is null when the request did not
+// mention photographs, which the update route reads as "leave them as they are".
+export function readVargBody(body) {
+  const issues = [];
+  if (!body || typeof body.data !== "string") {
+    return { fields: body ?? {}, keep: null, issues };
+  }
+
+  let fields = {};
+  try {
+    const parsed = JSON.parse(body.data);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) fields = parsed;
+    else issues.push({ field: "data", message: "Invalid form data" });
+  } catch {
+    issues.push({ field: "data", message: "Invalid form data" });
+  }
+
+  let keep = null;
+  if (typeof body.keep_photos === "string") {
+    try {
+      const list = JSON.parse(body.keep_photos);
+      if (Array.isArray(list) && list.every((u) => typeof u === "string")) keep = list;
+      else issues.push({ field: "photos", message: "Invalid photo list" });
+    } catch {
+      issues.push({ field: "photos", message: "Invalid photo list" });
+    }
+  }
+  return { fields, keep, issues };
+}

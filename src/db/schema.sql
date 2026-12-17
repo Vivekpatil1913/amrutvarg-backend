@@ -983,3 +983,50 @@ CREATE INDEX IF NOT EXISTS idx_submissions_caste ON form_submissions(caste_id);
 -- Entry source (Bulk Imported vs Manual Entry): is_imported on varg_activities,
 -- vargs and form_submissions lives in entrySource.sql, which migrations/migrate.js
 -- applies right after this file and the server applies on every start.
+
+-- ====================================================
+-- AMRUT VARG: LOCATION, COORDINATOR MOBILE AND PHOTOGRAPHS
+-- The admin form keeps the school and the place the varg meets apart, takes
+-- the coordinator's mobile number, and carries one to three photographs
+-- (JPG or PNG, stored under uploads/vargs) in the same shape as an activity's.
+-- Every existing row reads back as "not given" and "no photographs":
+-- self-published and activity listings are created without photographs, and
+-- the form asks for one the next time such a listing is edited.
+-- ====================================================
+
+ALTER TABLE vargs ADD COLUMN IF NOT EXISTS location_name      TEXT NOT NULL DEFAULT '';
+ALTER TABLE vargs ADD COLUMN IF NOT EXISTS coordinator_mobile TEXT NOT NULL DEFAULT '';
+ALTER TABLE vargs ADD COLUMN IF NOT EXISTS photos             JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+-- ====================================================
+-- AMRUT VARG STUDENTS
+-- The students of one varg, uploaded in bulk from the standard Excel / CSV
+-- sheet (Sr. No., Class, Full Name, Mobile Number, Date of Birth, Category,
+-- Pramukh Name) on the varg's own page, and downloadable in the same format.
+-- Sr. No. is the row's position, so it is not stored.
+--
+-- A student is the same person when the name (case and spacing aside — the
+-- name is stored with its spacing collapsed) and the date of birth match
+-- within one varg. The unique index enforces that among live rows only, so a
+-- soft-deleted student can be uploaded again.
+-- ====================================================
+
+CREATE TABLE IF NOT EXISTS varg_students (
+  id             SERIAL PRIMARY KEY,
+  varg_id        INTEGER NOT NULL REFERENCES vargs(id) ON DELETE CASCADE,
+  class_name     TEXT NOT NULL,
+  full_name      TEXT NOT NULL,
+  mobile         TEXT NOT NULL DEFAULT '',
+  date_of_birth  DATE NOT NULL,
+  category       TEXT NOT NULL DEFAULT '',
+  pramukh_name   TEXT NOT NULL DEFAULT '',
+  source         TEXT NOT NULL DEFAULT 'import',
+  created_by     INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+  deleted_by     INTEGER REFERENCES admin_users(id) ON DELETE SET NULL,
+  deleted_at     TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_varg_students_varg ON varg_students(varg_id) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_varg_students_identity
+  ON varg_students (varg_id, LOWER(full_name), date_of_birth) WHERE deleted_at IS NULL;

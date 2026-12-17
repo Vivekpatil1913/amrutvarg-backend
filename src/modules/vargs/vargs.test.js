@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { vargSchema, MAX } from "./vargs.schema.js";
+import { vargSchema, MAX, readVargBody } from "./vargs.schema.js";
 import { isSafeHttpUrl } from "../../lib/mediaUrl.js";
 
 const VALID = {
@@ -146,4 +146,61 @@ test("a school resource URL is optional but must be openable", () => {
   }
   // Same guard the public page uses to decide whether to render it at all.
   assert.equal(isSafeHttpUrl("https://school.example.org/"), true);
+});
+
+// ── location, coordinator mobile ────────────────────────────────────────────
+
+test("a location name is optional, trimmed, and limited in length", () => {
+  const none = parse({});
+  assert.equal(none.success, true);
+  assert.equal(none.data.location_name, "");
+  assert.equal(parse({ location_name: "  ग्रामपंचायत सभागृह  " }).data.location_name, "ग्रामपंचायत सभागृह");
+  assert.equal(parse({ location_name: "अ".repeat(MAX.location) }).success, true);
+  const r = parse({ location_name: "अ".repeat(MAX.location + 1) });
+  assert.equal(r.success, false);
+  assert.ok(fieldsOf(r).includes("location_name"));
+});
+
+test("a coordinator mobile is optional but must be a valid Indian mobile", () => {
+  assert.equal(parse({}).data.coordinator_mobile, "");
+  assert.equal(parse({ coordinator_mobile: "" }).success, true);
+  assert.equal(parse({ coordinator_mobile: " 9876543210 " }).data.coordinator_mobile, "9876543210");
+  for (const bad of ["12345", "5876543210", "98765432101", "98765 43210", "+919876543210", "abcdefghij"]) {
+    const r = parse({ coordinator_mobile: bad });
+    assert.equal(r.success, false, bad);
+    assert.ok(fieldsOf(r).includes("coordinator_mobile"), bad);
+  }
+});
+
+// ── the form's multipart body ───────────────────────────────────────────────
+
+test("a plain JSON body is the fields, and says nothing about photos", () => {
+  const out = readVargBody({ ...VALID });
+  assert.deepEqual(out.issues, []);
+  assert.equal(out.keep, null);
+  assert.equal(out.fields.school_name, VALID.school_name);
+});
+
+test("a multipart body carries the fields as JSON and the kept photos as a list", () => {
+  const out = readVargBody({
+    data: JSON.stringify(VALID),
+    keep_photos: JSON.stringify(["/uploads/vargs/a.jpg"]),
+  });
+  assert.deepEqual(out.issues, []);
+  assert.deepEqual(out.keep, ["/uploads/vargs/a.jpg"]);
+  assert.equal(vargSchema.safeParse(out.fields).success, true);
+});
+
+test("an empty kept list means every photo on record is being removed", () => {
+  const out = readVargBody({ data: JSON.stringify(VALID), keep_photos: "[]" });
+  assert.deepEqual(out.keep, []);
+});
+
+test("malformed form data or photo lists are reported, not thrown", () => {
+  assert.ok(readVargBody({ data: "{not json" }).issues.some((i) => i.field === "data"));
+  assert.ok(readVargBody({ data: "[1,2]" }).issues.some((i) => i.field === "data"));
+  for (const bad of ["nope", "{}", "[1]", JSON.stringify({ url: "/x" })]) {
+    const out = readVargBody({ data: JSON.stringify(VALID), keep_photos: bad });
+    assert.ok(out.issues.some((i) => i.field === "photos"), bad);
+  }
 });

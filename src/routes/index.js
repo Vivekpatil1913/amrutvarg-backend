@@ -3,6 +3,7 @@ import authRoutes from "./auth.routes.js";
 import announcementsRoutes from "../modules/announcements/announcements.routes.js";
 import storiesRoutes from "../modules/stories/stories.routes.js";
 import vargsRoutes from "../modules/vargs/vargs.routes.js";
+import vargStudentsRoutes from "../modules/vargs/students.routes.js";
 import vargsSectionRoutes from "../modules/vargs/section.routes.js";
 import contactsRoutes from "../modules/contacts/contacts.routes.js";
 import settingsRoutes from "../modules/settings/settings.routes.js";
@@ -106,6 +107,9 @@ export function buildRouter() {
   router.use("/admin/announcements", announcementsRoutes);
   router.use("/admin/stories", storiesRoutes);
   router.use("/admin/vargs-section", vargsSectionRoutes);
+  // A varg's students (bulk upload / download). Before vargsRoutes, so
+  // /admin/vargs/students/... is never read as a varg id.
+  router.use("/admin/vargs", vargStudentsRoutes);
   router.use("/admin/vargs", vargsRoutes);
   router.use("/admin/contacts", contactsRoutes);
   router.use("/admin/settings", settingsRoutes);

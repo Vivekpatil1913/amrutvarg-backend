@@ -28,7 +28,7 @@ function safeFilename(original) {
 // multer does not create its destination, and a missing folder surfaces as an
 // opaque ENOENT in the middle of an upload. The two original folders are in
 // the repository; video/ and audio/ are new, so every one is ensured here.
-for (const sub of ["photos", "media", "video", "audio", "grievances", "activities"]) {
+for (const sub of ["photos", "media", "video", "audio", "grievances", "activities", "vargs"]) {
   mkdirSync(path.join(env.upload.dir, sub), { recursive: true });
 }
 
@@ -241,6 +241,28 @@ export const uploadImportSheet = multer({
   },
 }).single("file");
 
+// A varg's student sheet: Excel (.xlsx) or CSV, held in memory and read once.
+// Browsers disagree on the type they declare for both (a .csv may arrive as
+// text/csv, application/vnd.ms-excel or octet-stream), so the extension is the
+// gate here and the content is checked by the reader.
+export const STUDENT_SHEET = { exts: [".xlsx", ".csv"], maxBytes: 5 * 1024 * 1024 };
+
+export const uploadStudentSheet = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: STUDENT_SHEET.maxBytes, files: 1 },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (file.fieldname !== "file") {
+      return cb(new AppError("VALIDATION_ERROR", `Unexpected file field "${file.fieldname}"`, 422));
+    }
+    if (STUDENT_SHEET.exts.includes(ext)) return cb(null, true);
+    const message = ext === ".xls"
+      ? ".xls files cannot be read. Open the file in Excel and use Save As → Excel Workbook (.xlsx) or CSV UTF-8 (.csv)."
+      : "Choose an Excel (.xlsx) or CSV (.csv) file";
+    cb(new AppError("VALIDATION_ERROR", message, 422, [{ field: "file", message }]));
+  },
+}).single("file");
+
 export const uploadActivityPhotos = multer({
   storage: makeStorage("activities"),
   limits: { fileSize: ACTIVITY_PHOTO.maxBytes, files: ACTIVITY_PHOTO.max },
@@ -256,3 +278,32 @@ export const uploadActivityPhotos = multer({
     cb(new AppError("VALIDATION_ERROR", message, 422, [{ field: "photos", message }]));
   },
 }).array("photos", ACTIVITY_PHOTO.max);
+
+// Amrut Varg (school listing) photographs: one required, up to three, 5 MB
+// each, JPG/JPEG or PNG only. multer only knows ceilings: the minimum, and the
+// count of kept plus new photographs on an edit, are the route's to enforce.
+// A plain JSON request passes through untouched, so the list page's Active
+// toggle still reaches the route as it always has.
+export const VARG_PHOTO = {
+  types: ["image/jpeg", "image/png"],
+  exts: [".jpg", ".jpeg", ".png"],
+  maxBytes: 5 * 1024 * 1024,
+  min: 1,
+  max: 3,
+};
+
+export const uploadVargPhotos = multer({
+  storage: makeStorage("vargs"),
+  limits: { fileSize: VARG_PHOTO.maxBytes, files: VARG_PHOTO.max },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (file.fieldname !== "photos") {
+      return cb(new AppError("VALIDATION_ERROR", `Unexpected file field "${file.fieldname}"`, 422));
+    }
+    if (VARG_PHOTO.types.includes(String(file.mimetype).toLowerCase()) && VARG_PHOTO.exts.includes(ext)) {
+      return cb(null, true);
+    }
+    const message = "Photos must be JPG, JPEG or PNG";
+    cb(new AppError("VALIDATION_ERROR", message, 422, [{ field: "photos", message }]));
+  },
+}).array("photos", VARG_PHOTO.max);

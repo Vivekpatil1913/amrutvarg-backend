@@ -5,8 +5,12 @@ import { requireAdmin, requireStaff } from "../../middleware/auth.js";
 import { asyncHandler, success } from "../../lib/errors.js";
 import { scopeOf, scopeDistrictIds } from "../../lib/scope.js";
 import { slaSql } from "../grievances/grievances.sla.js";
+import { audit } from "../../lib/audit.js";
+import { loadAnalytics } from "./analytics.js";
+import { parseAnalyticsFilters, buildAnalyticsCsv, buildAnalyticsWorkbook } from "./analytics.report.js";
 
 const router = Router();
+const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 router.get("/", requireAdmin, asyncHandler(async (req, res) => {
   const [[ann], [stories], [vargs], [contacts], [newSubs], [totalSubs], submissionTrend, submissionStatuses, dailySubmissions] = await Promise.all([
@@ -266,6 +270,38 @@ router.get("/overview", requireStaff, asyncHandler(async (req, res) => {
     districts: scope.level === "district" ? [] : districts,
     roster,
   });
+}));
+
+// ── Analytics ───────────────────────────────────────────────────────────────
+//
+// GET /analytics                 filtered figures for the dashboard charts
+// GET /analytics/export          the same figures as a file:
+//                                  ?format=xlsx            the whole report
+//                                  ?format=csv&part=breakdown|monthly
+//
+// Filters (all optional): vibhag_id, district_id, varg_id, from, to
+// (YYYY-MM-DD), status (pending | approved | rejected). See analytics.js.
+
+router.get("/analytics", requireStaff, asyncHandler(async (req, res) => {
+  const filters = parseAnalyticsFilters(req.query);
+  res.set("Cache-Control", "no-store");
+  return success(res, await loadAnalytics(req.user, filters));
+}));
+
+router.get("/analytics/export", requireStaff, asyncHandler(async (req, res) => {
+  const filters = parseAnalyticsFilters(req.query);
+  const csv = req.query.format === "csv";
+  const part = req.query.part === "monthly" ? "monthly" : "breakdown";
+  const data = await loadAnalytics(req.user, filters);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const name = csv
+    ? `amrut-varg-${part === "monthly" ? "monthly-registrations" : `${data.level}-wise`}-${stamp}.csv`
+    : `amrut-varg-dashboard-${stamp}.xlsx`;
+  await audit(req, "export", "dashboard", null, { format: csv ? "csv" : "xlsx", part: csv ? part : "report", filters });
+  res.set("Content-Type", csv ? "text/csv; charset=utf-8" : XLSX);
+  res.set("Content-Disposition", `attachment; filename="${name}"`);
+  res.set("Cache-Control", "no-store");
+  return res.send(csv ? buildAnalyticsCsv(data, part) : await buildAnalyticsWorkbook(data));
 }));
 
 export default router;
