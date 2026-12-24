@@ -4,6 +4,7 @@ import announcementsRoutes from "../modules/announcements/announcements.routes.j
 import storiesRoutes from "../modules/stories/stories.routes.js";
 import vargsRoutes from "../modules/vargs/vargs.routes.js";
 import vargStudentsRoutes from "../modules/vargs/students.routes.js";
+import vargLeadersRoutes from "../modules/vargs/leaders.routes.js";
 import vargsSectionRoutes from "../modules/vargs/section.routes.js";
 import contactsRoutes from "../modules/contacts/contacts.routes.js";
 import settingsRoutes from "../modules/settings/settings.routes.js";
@@ -109,6 +110,9 @@ export function buildRouter() {
   router.use("/admin/vargs-section", vargsSectionRoutes);
   // A varg's students (bulk upload / download). Before vargsRoutes, so
   // /admin/vargs/students/... is never read as a varg id.
+  // Leader-wise listing of the uploaded students. First of the three, so
+  // /admin/vargs/leaders/students is not read as /:id/students.
+  router.use("/admin/vargs", vargLeadersRoutes);
   router.use("/admin/vargs", vargStudentsRoutes);
   router.use("/admin/vargs", vargsRoutes);
   router.use("/admin/contacts", contactsRoutes);

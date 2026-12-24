@@ -7,7 +7,7 @@ import { asyncHandler, notFound, success, validation } from "../../lib/errors.js
 import { assertInScope } from "../../lib/scope.js";
 import { audit } from "../../lib/audit.js";
 import {
-  readStudentFile, checkRows, markDuplicates, summarise, publicRows, duplicateKey,
+  readStudentFile, checkRows, markDuplicates, summarise, publicRows, duplicateKey, sameAs,
   buildStudentWorkbook, buildStudentCsv, STUDENT_MAX_ROWS, COLUMNS,
 } from "./students.sheet.js";
 
@@ -62,8 +62,9 @@ async function loadVarg(req) {
 
 // The date leaves the database as text: a DATE parsed into a JS Date is
 // local midnight, which JSON writes in UTC — a day early in India.
-const STUDENT_FIELDS = `id, class_name, full_name, mobile, to_char(date_of_birth, 'DD-MM-YYYY') AS date_of_birth,
-                        category, pramukh_name, source, created_at`;
+// A date of birth or age not given reads as null.
+const STUDENT_FIELDS = `id, sr_no, class_name, full_name, mobile, to_char(date_of_birth, 'DD-MM-YYYY') AS date_of_birth,
+                        category, pramukh_name, age, source, created_at`;
 
 const listStudents = (db, vargId) => db.query(
   `SELECT ${STUDENT_FIELDS} FROM varg_students
@@ -74,11 +75,11 @@ const listStudents = (db, vargId) => db.query(
 // The varg's live students as duplicateKey → id.
 async function recordedStudents(db, vargId) {
   const rows = await db.query(
-    `SELECT id, full_name, to_char(date_of_birth, 'YYYY-MM-DD') AS dob
+    `SELECT id, full_name, class_name, to_char(date_of_birth, 'YYYY-MM-DD') AS dob
      FROM varg_students WHERE varg_id = $1 AND deleted_at IS NULL`,
     [vargId]
   );
-  return new Map(rows.map((r) => [duplicateKey(r.full_name, r.dob), r.id]));
+  return new Map(rows.map((r) => [duplicateKey(r.full_name, r.dob, r.class_name), r.id]));
 }
 
 /**
@@ -96,15 +97,15 @@ async function saveRows(req, varg, checked) {
       const d = r.data;
       const row = await tx.queryOne(
         `INSERT INTO varg_students
-           (varg_id, class_name, full_name, mobile, date_of_birth, category, pramukh_name, created_by)
-         VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8)
-         ON CONFLICT (varg_id, LOWER(full_name), date_of_birth) WHERE deleted_at IS NULL DO NOTHING
+           (varg_id, sr_no, class_name, full_name, mobile, date_of_birth, category, pramukh_name, age, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8, $9, $10)
+         ON CONFLICT DO NOTHING
          RETURNING id`,
-        [varg.id, d.class_name, d.full_name, d.mobile, d.date_of_birth, d.category, d.pramukh_name, req.user.id]
+        [varg.id, d.sr_no, d.class_name, d.full_name, d.mobile, d.date_of_birth, d.category, d.pramukh_name, d.age, req.user.id]
       );
       if (row) ids.push(row.id);
       else {
-        r.errors.push({ field: "full_name", message: "Already in this varg's student list (same name and date of birth)", kind: "duplicate" });
+        r.errors.push({ field: "full_name", message: `Already in this varg's student list (${sameAs(d)})`, kind: "duplicate" });
         r.data = null;
       }
     }

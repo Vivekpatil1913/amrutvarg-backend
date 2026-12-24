@@ -9,6 +9,7 @@ const __dir = dirname(fileURLToPath(import.meta.url));
 // start so a deployment that skipped `npm run db:migrate` still serves its
 // lists instead of failing with "column does not exist".
 export async function ensureSchema() {
-  const sql = readFileSync(resolve(__dir, "entrySource.sql"), "utf-8");
-  await query(sql);
+  for (const file of ["entrySource.sql", "vargStudentsLeader.sql"]) {
+    await query(readFileSync(resolve(__dir, file), "utf-8"));
+  }
 }

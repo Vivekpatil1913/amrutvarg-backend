@@ -1003,7 +1003,9 @@ ALTER TABLE vargs ADD COLUMN IF NOT EXISTS photos             JSONB NOT NULL DEF
 -- The students of one varg, uploaded in bulk from the standard Excel / CSV
 -- sheet (Sr. No., Class, Full Name, Mobile Number, Date of Birth, Category,
 -- Pramukh Name) on the varg's own page, and downloadable in the same format.
--- Sr. No. is the row's position, so it is not stored.
+-- The sheet has since become Sr. No., Class, Full Name, Leader (pramukh_name),
+-- Mobile No., Date of Birth, Category, Age: see vargStudentsLeader.sql, which
+-- adds sr_no and age and makes date_of_birth optional.
 --
 -- A student is the same person when the name (case and spacing aside — the
 -- name is stored with its spacing collapsed) and the date of birth match

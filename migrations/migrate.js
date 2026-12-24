@@ -41,6 +41,9 @@ async function main() {
     const entrySource = readFileSync(resolve(__dir, "../src/db/entrySource.sql"), "utf-8");
     await appPool.query(entrySource);
     console.log("✓ Entry source columns applied");
+    const vargStudents = readFileSync(resolve(__dir, "../src/db/vargStudentsLeader.sql"), "utf-8");
+    await appPool.query(vargStudents);
+    console.log("✓ Varg student Sr. No. / Age / Leader columns applied");
   } finally {
     await appPool.end();
   }
