@@ -101,7 +101,7 @@ router.get("/", asyncHandler(async (req, res) => {
   const rows = await query(
     `${SELECT} ${where}
      ORDER BY CASE u.role WHEN 'superadmin' THEN 0 WHEN 'admin' THEN 1 WHEN 'state_coordinator' THEN 2
-                          WHEN 'division_manager' THEN 3 ELSE 4 END, v.name_mr NULLS FIRST, d.name_mr NULLS FIRST, u.name
+                          WHEN 'division_manager' THEN 3 WHEN 'district_manager' THEN 4 ELSE 5 END, v.name_mr NULLS FIRST, d.name_mr NULLS FIRST, u.name
      LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params
   );

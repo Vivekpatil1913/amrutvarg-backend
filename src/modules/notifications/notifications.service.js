@@ -1,5 +1,5 @@
 import { query } from "../../db/pool.js";
-import { ROLES, STATE_ROLES } from "../../lib/scope.js";
+import { ROLES, ACTING_STATE_ROLES } from "../../lib/scope.js";
 
 // Who is responsible for a place, tier by tier. Inactive accounts are left
 // out: an alert sent to someone who can no longer sign in reaches nobody.
@@ -22,7 +22,7 @@ export async function responsibleFor({ districtId, divisionId }) {
     query(
       `SELECT id, name, email, phone FROM admin_users
        WHERE is_active = TRUE AND role = ANY($1)`,
-      [STATE_ROLES]
+      [ACTING_STATE_ROLES]
     ),
   ]);
   return { district, division, state };

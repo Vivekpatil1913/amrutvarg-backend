@@ -690,6 +690,11 @@ ALTER TABLE announcements ADD COLUMN IF NOT EXISTS notes_en       TEXT NOT NULL 
 --   superadmin / admin / state_coordinator -> whole state
 --   division_manager                       -> one vibhag (all its districts)
 --   district_manager                       -> one district
+--   viewer                                 -> whole state, READ-ONLY (sees
+--                                             what an admin sees, downloads
+--                                             exports, every write is 403)
+--
+-- admin_users.role is plain TEXT, so a new role needs no migration.
 --
 -- The jurisdiction is held as master ids rather than names, for the same
 -- reason vargs.district_id is: a name can be renamed, an id cannot. A state

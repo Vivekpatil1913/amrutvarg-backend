@@ -3,23 +3,36 @@ import { query } from "../../db/pool.js";
 import { requireStaff } from "../../middleware/auth.js";
 import { asyncHandler, success, validation } from "../../lib/errors.js";
 import { scopeSql } from "../../lib/scope.js";
+import { nameMatches } from "../../lib/translit.js";
 
-// Amrut Varg Leaders, as the uploaded student sheets name them (the Leader
-// column, stored in varg_students.pramukh_name). Mounted under /admin/vargs,
-// before vargs.routes.js so "leaders" is never read as a varg id.
+// Amrut Varg Leaders. "Pramukh" (प्रमुख) is the Marathi for Leader, and a
+// leader is recorded in two places:
+//
+//   students   the Leader column of an uploaded student sheet
+//              (varg_students.pramukh_name), one entry per student
+//   activity   the in-charge ("PRAMUKH (IN-CHARGE)") of an Amrut Varg Activity
+//              record (varg_activities.incharge_name), with the headcount the
+//              school reported and the varg listing the record published
+//
+// A leader is one name, case and spacing aside, so the same person named in
+// both places is one leader. Their vargs are never merged: each varg is its
+// own entry under the leader, joining that leader's students in it with the
+// activity records for it. Mounted under /admin/vargs, before vargs.routes.js
+// so "leaders" is never read as a varg id.
 //
 //   GET /leaders?q=&page=&limit=          the unique leaders (optionally those
-//                                         whose name contains q), each with
-//                                         the vargs they lead, kept separate,
-//                                         and the totals for the dashboard
-//   GET /leaders/students?leader=&varg_id=  the students of one leader in one
-//                                         varg (leader matched exactly, case
-//                                         and spacing aside)
+//                                         whose name matches q), each with
+//                                         their vargs, and the totals
+//   GET /leaders/students?leader=&varg_id=  one leader's students in one varg
+//                                         (leader matched exactly, case and
+//                                         spacing aside), with the activity
+//                                         records of that leader for the varg
 //   GET /leaders/students?q=&page=&limit=   search: every student whose leader
-//                                         name contains q, with their varg
+//                                         name matches q, with their varg
 //
-// A leader is one name, case and spacing aside. Every query is confined to the
-// caller's jurisdiction, so a state administrator sees every district.
+// Searching matches part of a name in either script: "atharva" or "joshi"
+// finds अथर्व जोशी and "राजेश" finds Rajesh Patil (lib/translit.js). Every
+// query is confined to the caller's jurisdiction.
 
 const router = Router();
 
@@ -29,7 +42,6 @@ const LEADER_KEY = `regexp_replace(LOWER(TRIM(vs.pramukh_name)), '\\s+', ' ', 'g
 export const leaderKey = (name) => String(name ?? "").normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 
 const MAX_SEARCH = 100;
-const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 function searchText(req) {
   const q = String(req.query.q ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
@@ -62,21 +74,169 @@ const STUDENT_FIELDS_VS = `vs.id, vs.sr_no, vs.class_name, vs.full_name, vs.mobi
 const VARG_FIELDS = `v.id AS varg_id, v.school_name, v.varg_name, v.location_name,
                      v.district_mr, v.district_en, v.taluka, v.vibhag_mr, v.vibhag_en`;
 
+// The activity records naming an in-charge, inside the caller's jurisdiction.
+// varg_id is kept only while the listing it published is live.
+const ACTIVITY_KEY = `regexp_replace(LOWER(TRIM(a.incharge_name)), '\\s+', ' ', 'g')`;
+const ACTIVITY_FIELDS = `a.id, a.incharge_name AS name, ${ACTIVITY_KEY} AS key,
+       CASE WHEN v.id IS NOT NULL THEN a.varg_id END AS varg_id,
+       a.institution_name, a.participant_count, a.frequency, a.is_active, a.taluka,
+       d.name_mr AS district_mr, d.name_en AS district_en, vb.name_mr AS vibhag_mr, vb.name_en AS vibhag_en,
+       a.created_at`;
+const ACTIVITY_FROM = `varg_activities a
+       LEFT JOIN vargs v ON v.id = a.varg_id AND v.deleted_at IS NULL
+       LEFT JOIN districts d ON d.id = a.district_id
+       LEFT JOIN vibhags vb ON vb.id = a.division_id`;
+
+function activityWhere(user, params) {
+  return [
+    "a.deleted_at IS NULL",
+    "TRIM(a.incharge_name) <> ''",
+    scopeSql(user, { district: "a.district_id", division: "a.division_id" }, params),
+  ];
+}
+
+const activitySummary = (a) => ({
+  id: a.id, institution_name: a.institution_name, participant_count: a.participant_count,
+  frequency: a.frequency, is_active: a.is_active,
+});
+
+// Every leader in the caller's jurisdiction, from both sources. Few enough
+// (one row per leader and varg, one per activity record) to gather in full,
+// so the search can match across scripts, which SQL cannot.
+async function gatherLeaders(user) {
+  const sp = [];
+  const sw = [...baseWhere(user, sp), "TRIM(vs.pramukh_name) <> ''"];
+  const ap = [];
+  const aw = activityWhere(user, ap);
+  const [studentRows, activityRows] = await Promise.all([
+    query(
+      `SELECT ${LEADER_KEY} AS key, (array_agg(vs.pramukh_name ORDER BY vs.created_at, vs.id))[1] AS name,
+              vs.varg_id, COUNT(*)::int AS students, MIN(vs.created_at) AS first_at
+       FROM varg_students vs JOIN vargs v ON v.id = vs.varg_id
+       WHERE ${sw.join(" AND ")}
+       GROUP BY 1, vs.varg_id`,
+      sp
+    ),
+    query(`SELECT ${ACTIVITY_FIELDS} FROM ${ACTIVITY_FROM} WHERE ${aw.join(" AND ")} ORDER BY a.created_at, a.id`, ap),
+  ]);
+
+  const vargIds = [...new Set([...studentRows, ...activityRows].map((r) => r.varg_id).filter(Boolean))];
+  const vargs = new Map(
+    vargIds.length
+      ? (await query(`SELECT ${VARG_FIELDS} FROM vargs v WHERE v.id = ANY($1::int[])`, [vargIds])).map((v) => [v.varg_id, v])
+      : []
+  );
+
+  const leaders = new Map();
+  const leaderOf = (key, name, at) => {
+    let l = leaders.get(key);
+    if (!l) {
+      l = { key, name, names: new Set(), sources: new Set(), first_at: at, entries: new Map() };
+      leaders.set(key, l);
+    }
+    if (at < l.first_at) { l.first_at = at; l.name = name; }
+    l.names.add(name);
+    return l;
+  };
+  const entryOf = (l, entryKey, base) => {
+    let e = l.entries.get(entryKey);
+    if (!e) {
+      e = { ...base, recorded: 0, participants: 0, activities: [], sources: new Set() };
+      l.entries.set(entryKey, e);
+    }
+    return e;
+  };
+
+  for (const r of studentRows) {
+    const l = leaderOf(r.key, r.name, r.first_at);
+    l.sources.add("students");
+    const e = entryOf(l, `v${r.varg_id}`, vargs.get(r.varg_id) || { varg_id: r.varg_id });
+    e.recorded += r.students;
+    e.sources.add("students");
+  }
+  for (const a of activityRows) {
+    const l = leaderOf(a.key, a.name, a.created_at);
+    l.sources.add("activity");
+    // An activity whose listing is gone stays a varg of its own, by its school.
+    const e = a.varg_id
+      ? entryOf(l, `v${a.varg_id}`, vargs.get(a.varg_id))
+      : entryOf(l, `a${a.id}`, {
+          varg_id: null, school_name: a.institution_name, varg_name: "", location_name: "",
+          district_mr: a.district_mr, district_en: a.district_en, taluka: a.taluka,
+          vibhag_mr: a.vibhag_mr, vibhag_en: a.vibhag_en,
+        });
+    e.participants += a.participant_count;
+    e.activities.push(activitySummary(a));
+    e.sources.add("activity");
+  }
+
+  return [...leaders.values()].map((l) => {
+    const vargList = [...l.entries.entries()]
+      .map(([entryKey, e]) => ({
+        ...e,
+        key: entryKey,
+        sources: [...e.sources],
+        // Students: the uploaded records where there are any, else the
+        // headcount the activity record reported.
+        students: e.recorded || e.participants,
+      }))
+      .sort((x, y) => String(x.school_name ?? "").localeCompare(String(y.school_name ?? "")) || (x.varg_id ?? 0) - (y.varg_id ?? 0));
+    return {
+      key: l.key,
+      name: l.name,
+      names: [...l.names],
+      sources: [...l.sources],
+      varg_count: vargList.length,
+      student_count: vargList.reduce((n, e) => n + e.recorded, 0),
+      participants: vargList.reduce((n, e) => n + e.participants, 0),
+      students: vargList.reduce((n, e) => n + e.students, 0),
+      vargs: vargList,
+    };
+  });
+}
+
+// The headline numbers. A varg is counted once however many leaders it has,
+// and so are its students: the uploaded records with a leader where there are
+// any, else the headcount its activity records reported.
+function leaderTotals(leaders) {
+  const vargs = new Map();
+  for (const l of leaders) {
+    for (const e of l.vargs) {
+      const v = vargs.get(e.key) || { recorded: 0, activities: new Map() };
+      v.recorded += e.recorded;
+      for (const a of e.activities) v.activities.set(a.id, a.participant_count);
+      vargs.set(e.key, v);
+    }
+  }
+  let recorded = 0;
+  let reported = 0;
+  for (const v of vargs.values()) {
+    recorded += v.recorded;
+    if (!v.recorded) for (const n of v.activities.values()) reported += n;
+  }
+  return {
+    leaders: leaders.length,
+    leaders_from_students: leaders.filter((l) => l.sources.includes("students")).length,
+    leaders_from_activities: leaders.filter((l) => l.sources.includes("activity")).length,
+    vargs_with_leaders: vargs.size,
+    students_with_leaders: recorded,
+    students_reported: reported,
+    students_combined: recorded + reported,
+  };
+}
+
 router.get("/leaders", requireStaff, asyncHandler(async (req, res) => {
   const q = searchText(req);
   const pg = pageOf(req);
 
-  // Totals over the whole jurisdiction, whatever the search.
   const tp = [];
   const tw = baseWhere(req.user, tp);
   const vp = [];
   const vargScope = scopeSql(req.user, { district: "v.district_id" }, vp);
-  const [[totals], [vargTotals]] = await Promise.all([
+  const [all, [studentTotals], [vargTotals]] = await Promise.all([
+    gatherLeaders(req.user),
     query(
-      `SELECT COUNT(DISTINCT ${LEADER_KEY}) FILTER (WHERE TRIM(vs.pramukh_name) <> '')::int AS leaders,
-              COUNT(DISTINCT vs.varg_id) FILTER (WHERE TRIM(vs.pramukh_name) <> '')::int AS vargs_with_leaders,
-              COUNT(*) FILTER (WHERE TRIM(vs.pramukh_name) <> '')::int AS students_with_leaders,
-              COUNT(*) FILTER (WHERE TRIM(vs.pramukh_name) = '')::int AS students_without_leader,
+      `SELECT COUNT(*) FILTER (WHERE TRIM(vs.pramukh_name) = '')::int AS students_without_leader,
               COUNT(*)::int AS students
        FROM varg_students vs JOIN vargs v ON v.id = vs.varg_id
        WHERE ${tw.join(" AND ")}`,
@@ -85,52 +245,18 @@ router.get("/leaders", requireStaff, asyncHandler(async (req, res) => {
     query(`SELECT COUNT(*)::int AS vargs FROM vargs v WHERE v.deleted_at IS NULL AND ${vargScope}`, vp),
   ]);
 
-  // One page of leaders.
-  const params = [];
-  const where = [...baseWhere(req.user, params), "TRIM(vs.pramukh_name) <> ''"];
-  if (q) {
-    params.push(`%${escapeLike(q)}%`);
-    where.push(`vs.pramukh_name ILIKE $${params.length}`);
-  }
-  params.push(pg.limit, pg.offset);
-  const leaders = await query(
-    `SELECT ${LEADER_KEY} AS key,
-            (array_agg(vs.pramukh_name ORDER BY vs.created_at, vs.id))[1] AS name,
-            COUNT(DISTINCT vs.varg_id)::int AS varg_count,
-            COUNT(*)::int AS student_count,
-            COUNT(*) OVER ()::int AS total
-     FROM varg_students vs JOIN vargs v ON v.id = vs.varg_id
-     WHERE ${where.join(" AND ")}
-     GROUP BY 1
-     ORDER BY LOWER((array_agg(vs.pramukh_name ORDER BY vs.created_at, vs.id))[1]), 1
-     LIMIT $${params.length - 1} OFFSET $${params.length}`,
-    params
-  );
+  // Totals over the whole jurisdiction, whatever the search.
+  const totals = { ...leaderTotals(all), ...studentTotals, vargs: vargTotals.vargs };
 
-  // Each leader's vargs, one entry per varg: never merged.
-  let byLeader = new Map();
-  if (leaders.length) {
-    const vparams = [];
-    const vwhere = baseWhere(req.user, vparams);
-    vparams.push(leaders.map((l) => l.key));
-    vwhere.push(`${LEADER_KEY} = ANY($${vparams.length}::text[])`);
-    const rows = await query(
-      `SELECT ${LEADER_KEY} AS key, ${VARG_FIELDS}, COUNT(*)::int AS students
-       FROM varg_students vs JOIN vargs v ON v.id = vs.varg_id
-       WHERE ${vwhere.join(" AND ")}
-       GROUP BY 1, v.id
-       ORDER BY v.school_name, v.id`,
-      vparams
-    );
-    byLeader = rows.reduce((m, { key, ...varg }) => m.set(key, [...(m.get(key) || []), varg]), new Map());
-  }
+  const matching = (q ? all.filter((l) => l.names.some((n) => nameMatches(n, q))) : all)
+    .sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase()) || x.key.localeCompare(y.key));
+  const page = matching.slice(pg.offset, pg.offset + pg.limit);
 
-  const total = leaders[0]?.total ?? 0;
   return success(res, {
-    totals: { ...totals, vargs: vargTotals.vargs },
+    totals,
     q,
-    leaders: leaders.map(({ total: _t, ...l }) => ({ ...l, vargs: byLeader.get(l.key) || [] })),
-    pagination: pagination(pg, total),
+    leaders: page,
+    pagination: pagination(pg, matching.length),
   });
 }));
 
@@ -140,18 +266,30 @@ router.get("/leaders/students", requireStaff, asyncHandler(async (req, res) => {
   if (!leader && !q) throw validation([{ field: "q", message: "Give a leader or a search" }]);
   if (leader.length > 200) throw validation([{ field: "leader", message: "Leader name is too long" }]);
 
+  let vargId = null;
+  if (req.query.varg_id !== undefined && req.query.varg_id !== "") {
+    vargId = Number(req.query.varg_id);
+    if (!Number.isSafeInteger(vargId) || vargId < 1) throw validation([{ field: "varg_id", message: "Invalid varg" }]);
+  }
+
   const params = [];
   const where = [...baseWhere(req.user, params), "TRIM(vs.pramukh_name) <> ''"];
   if (leader) {
     params.push(leader);
     where.push(`${LEADER_KEY} = $${params.length}`);
   } else {
-    params.push(`%${escapeLike(q)}%`);
-    where.push(`vs.pramukh_name ILIKE $${params.length}`);
+    // The leaders whose name matches, in either script.
+    const lp = [];
+    const names = await query(
+      `SELECT DISTINCT ${LEADER_KEY} AS key, vs.pramukh_name AS name
+       FROM varg_students vs JOIN vargs v ON v.id = vs.varg_id
+       WHERE ${[...baseWhere(req.user, lp), "TRIM(vs.pramukh_name) <> ''"].join(" AND ")}`,
+      lp
+    );
+    params.push([...new Set(names.filter((n) => nameMatches(n.name, q)).map((n) => n.key))]);
+    where.push(`${LEADER_KEY} = ANY($${params.length}::text[])`);
   }
-  if (req.query.varg_id !== undefined && req.query.varg_id !== "") {
-    const vargId = Number(req.query.varg_id);
-    if (!Number.isSafeInteger(vargId) || vargId < 1) throw validation([{ field: "varg_id", message: "Invalid varg" }]);
+  if (vargId) {
     params.push(vargId);
     where.push(`vs.varg_id = $${params.length}`);
   }
@@ -167,8 +305,33 @@ router.get("/leaders/students", requireStaff, asyncHandler(async (req, res) => {
     params
   );
   const total = rows[0]?.total ?? 0;
+
+  // One leader in one varg: also the varg itself and that leader's activity
+  // records for it, so a varg known only from an activity still has a page.
+  let varg;
+  let activities;
+  if (leader && vargId) {
+    const vp = [vargId];
+    const ap = [vargId, leader];
+    [[varg], activities] = await Promise.all([
+      query(
+        `SELECT ${VARG_FIELDS} FROM vargs v
+         WHERE v.id = $1 AND v.deleted_at IS NULL AND ${scopeSql(req.user, { district: "v.district_id" }, vp)}`,
+        vp
+      ),
+      query(
+        `SELECT ${ACTIVITY_FIELDS} FROM ${ACTIVITY_FROM}
+         WHERE a.varg_id = $1 AND ${ACTIVITY_KEY} = $2 AND ${activityWhere(req.user, ap).join(" AND ")}
+         ORDER BY a.created_at, a.id`,
+        ap
+      ),
+    ]);
+    activities = activities.map(({ key: _k, ...a }) => a);
+  }
+
   return success(res, {
     students: rows.map(({ total: _t, ...s }) => s),
+    ...(leader && vargId ? { varg: varg ?? null, activities } : {}),
     pagination: pagination(pg, total),
   });
 }));

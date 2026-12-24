@@ -7,6 +7,10 @@ import { forbidden } from "./errors.js";
 //   division  division_manager                       one vibhag and its districts
 //   district  district_manager                       one district
 //
+// viewer is state level and READ-ONLY: it sees everything an admin sees, and
+// may download every export, but every write is refused (viewerReadOnly in
+// src/middleware/auth.js). It is never sent the action notifications.
+//
 // `admin` and `superadmin` predate the tiers and keep exactly the access they
 // had: they are state-level. A division or district manager whose assignment
 // is missing gets the 'none' level and sees nothing, rather than falling back
@@ -19,13 +23,17 @@ export const ROLES = {
   STATE: "state_coordinator",
   DIVISION: "division_manager",
   DISTRICT: "district_manager",
+  VIEWER: "viewer",
 };
 
-export const STATE_ROLES = [ROLES.SUPERADMIN, ROLES.ADMIN, ROLES.STATE];
+export const STATE_ROLES = [ROLES.SUPERADMIN, ROLES.ADMIN, ROLES.STATE, ROLES.VIEWER];
+// The state roles that can act on what they see, i.e. all but the viewer.
+export const ACTING_STATE_ROLES = STATE_ROLES.filter((r) => r !== ROLES.VIEWER);
 export const STAFF_ROLES = [...STATE_ROLES, ROLES.DIVISION, ROLES.DISTRICT];
 
 export const isStateRole = (role) => STATE_ROLES.includes(role);
 export const isStaffRole = (role) => STAFF_ROLES.includes(role);
+export const isViewerRole = (role) => role === ROLES.VIEWER;
 
 export function scopeOf(user) {
   if (!user) return { level: "none", vibhagId: null, districtId: null };

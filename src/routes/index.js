@@ -34,6 +34,7 @@ import usersRoutes, { auditRouter } from "../modules/users/users.routes.js";
 import { MASTER_KEYS } from "../modules/masters/masters.config.js";
 import { query } from "../db/pool.js";
 import { asyncHandler, success } from "../lib/errors.js";
+import { viewerReadOnly } from "../middleware/auth.js";
 
 // Each module router serves its public list at "/public" and its admin routes
 // at "/", "/:id" and so on. Mounting the module as-is under /public/<name> put
@@ -60,6 +61,9 @@ export function buildRouter() {
     await query("SELECT 1");
     return success(res, { status: "ok", database: "connected" });
   }));
+
+  // Viewer accounts are read-only everywhere below (middleware/auth.js).
+  router.use(viewerReadOnly);
 
   // Auth
   router.use("/auth", authRoutes);

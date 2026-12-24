@@ -2,7 +2,7 @@ import jwt from "jsonwebtoken";
 import { query, queryOne } from "../db/pool.js";
 import { env } from "../config/env.js";
 import { unauthorized, forbidden, asyncHandler } from "../lib/errors.js";
-import { isStateRole, isStaffRole } from "../lib/scope.js";
+import { isStateRole, isStaffRole, isViewerRole } from "../lib/scope.js";
 
 export async function attachUser(req, res, next) {
   try {
@@ -48,13 +48,39 @@ export async function attachUser(req, res, next) {
   next();
 }
 
+// ── Viewer: read-only ───────────────────────────────────────────────────────
+// A viewer may read (GET / HEAD / OPTIONS) and download, sign in and out, and
+// look after their own account (/auth/profile, /auth/change-password). The
+// one export sent by POST, /admin/import-report.xlsx, only turns the rows it
+// is given into a spreadsheet and writes nothing, so it is allowed too. Any
+// other write is refused with 403, wherever it is mounted:
+//   /admin/...   refused here outright;
+//   elsewhere    (public forms, and the staff routes that submissionsRoutes
+//                also exposes under /forms) the viewer is treated as a
+//                visitor, so the public forms still work in the same browser,
+//                and the staff guards below answer 403 rather than 401.
+const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const VIEWER_WRITE_ALLOWED = /^\/(auth(\/|$)|admin\/import-report\.xlsx\/?$)/;
+export const VIEWER_FORBIDDEN = "Viewer accounts are view-only: this change is not allowed";
+
+export function viewerReadOnly(req, _res, next) {
+  if (!req.user || !isViewerRole(req.user.role) || READ_METHODS.has(req.method)) return next();
+  if (VIEWER_WRITE_ALLOWED.test(req.path)) return next();
+  if (/^\/admin(\/|$)/.test(req.path)) return next(forbidden(VIEWER_FORBIDDEN));
+  req.user = undefined;
+  req.viewerWriteBlocked = true;
+  return next();
+}
+
+const missingUser = (req) => (req.viewerWriteBlocked ? forbidden(VIEWER_FORBIDDEN) : unauthorized());
+
 export const requireAuth = asyncHandler(async (req, _res, next) => {
-  if (!req.user) throw unauthorized();
+  if (!req.user) throw missingUser(req);
   next();
 });
 
 export const requireAdmin = asyncHandler(async (req, _res, next) => {
-  if (!req.user) throw unauthorized();
+  if (!req.user) throw missingUser(req);
   // Signed in but not state level: a permission problem, not an expired
   // session, so 403 — a 401 sends the admin panel back to the login screen.
   if (!isStateRole(req.user.role)) {
@@ -67,7 +93,7 @@ export const requireAdmin = asyncHandler(async (req, _res, next) => {
 // what they read and write to the caller's jurisdiction (src/lib/scope.js);
 // passing this check says only that the caller is staff, not where.
 export const requireStaff = asyncHandler(async (req, _res, next) => {
-  if (!req.user) throw unauthorized();
+  if (!req.user) throw missingUser(req);
   if (!isStaffRole(req.user.role)) throw forbidden("Staff access required");
   next();
 });
