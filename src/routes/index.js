@@ -4,6 +4,7 @@ import announcementsRoutes from "../modules/announcements/announcements.routes.j
 import storiesRoutes from "../modules/stories/stories.routes.js";
 import vargsRoutes from "../modules/vargs/vargs.routes.js";
 import vargStudentsRoutes from "../modules/vargs/students.routes.js";
+import registeredStudentsRoutes from "../modules/students/registered.routes.js";
 import vargLeadersRoutes from "../modules/vargs/leaders.routes.js";
 import vargsSectionRoutes from "../modules/vargs/section.routes.js";
 import contactsRoutes from "../modules/contacts/contacts.routes.js";
@@ -118,6 +119,7 @@ export function buildRouter() {
   // /admin/vargs/leaders/students is not read as /:id/students.
   router.use("/admin/vargs", vargLeadersRoutes);
   router.use("/admin/vargs", vargStudentsRoutes);
+  router.use("/admin/registered-students", registeredStudentsRoutes);
   router.use("/admin/vargs", vargsRoutes);
   router.use("/admin/contacts", contactsRoutes);
   router.use("/admin/settings", settingsRoutes);

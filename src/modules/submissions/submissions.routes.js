@@ -80,7 +80,7 @@ async function assertVargExists(vargId) {
 // time are copied into the stored data so the record reads the same even if
 // the master is renamed or deleted later. Returns the data to store and the
 // values for the dedicated columns.
-async function withCaste(data) {
+export async function withCaste(data) {
   // Staff registrations may leave the caste out (staffSchoolParticipantSchema).
   if (data.casteId === null) {
     return {
@@ -105,7 +105,7 @@ async function withCaste(data) {
   };
 }
 
-function check(schema, data) {
+export function check(schema, data) {
   const parsed = schema.safeParse(data);
   if (!parsed.success) {
     throw validation(
@@ -123,9 +123,9 @@ function check(schema, data) {
 // Run inside the insert's transaction, under the lock the import takes, so
 // two registrations of one student at once cannot both pass.
 
-const STUDENT_LOCK = `SELECT pg_advisory_xact_lock(hashtext('participant_registration'))`;
+export const STUDENT_LOCK = `SELECT pg_advisory_xact_lock(hashtext('participant_registration'))`;
 
-async function districtsResolver(db) {
+export async function districtsResolver(db) {
   return districtResolver(await db.query(
     `SELECT id, name_mr, name_en, former_names FROM districts WHERE deleted_at IS NULL`
   ));

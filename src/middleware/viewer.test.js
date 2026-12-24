@@ -37,6 +37,17 @@ test("a viewer's writes under /admin are refused with 403", () => {
   }
 });
 
+test("a viewer may list and open registered students but not update or delete them", () => {
+  for (const path of ["/admin/registered-students", "/admin/registered-students/registration/5", "/admin/registered-students/varg_sheet/5"]) {
+    assert.equal(run(ROLES.VIEWER, "GET", path).err, undefined, path);
+  }
+  for (const method of ["PUT", "PATCH", "DELETE", "POST"]) {
+    for (const path of ["/admin/registered-students/registration/5", "/admin/registered-students/varg_sheet/5"]) {
+      assert.equal(run(ROLES.VIEWER, method, path).err?.status, 403, `${method} ${path}`);
+    }
+  }
+});
+
 test("a viewer may sign in and out and look after their own account", () => {
   for (const path of ["/auth/login", "/auth/logout", "/auth/change-password", "/auth/profile"]) {
     const { req, err } = run(ROLES.VIEWER, path === "/auth/profile" ? "PATCH" : "POST", path);
