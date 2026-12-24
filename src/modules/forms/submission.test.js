@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { participantSchema, organizerSchema, leaderSchema, OTHER_CASTE } from "./submission.schema.js";
+import { participantSchema, organizerSchema, leaderSchema, OTHER_CASTE, staffParticipantSchema } from "./submission.schema.js";
 
 const ok = (schema, payload, label) => {
   const r = schema.safeParse(payload);
@@ -347,4 +347,65 @@ test("a college student's WhatsApp number is mandatory and validated", () => {
   rejects(participantSchema, { ...collegeParticipant, whatsappNumber: "1234567890" }, "whatsapp not starting 6-9");
   const r = participantSchema.safeParse({ ...collegeParticipant, whatsappNumber: "" });
   assert.ok(r.error.issues.some((i) => i.path.join(".") === "whatsappNumber"));
+});
+
+// ── Staff "Register Student": Date of Birth and Category optional, Age added ──
+
+const staffSchool = (over = {}) => ({
+  amrutVargId: 4, name: "Aarav Patil", gender: "MALE", course: "SCHOOL_STUDENT", standard: "6",
+  parentGuardianName: "Sandeep Patil", declarationAccepted: true, ...over,
+});
+const staffIssues = (v) => {
+  const r = staffParticipantSchema.safeParse(v);
+  return r.success ? [] : r.error.issues.map((i) => i.path.join("."));
+};
+
+test("staff registration: only the mandatory fields pass; blanks are stored as null", () => {
+  for (const blank of [{}, { dateOfBirth: "", casteId: "", age: "", contactNumber: "" }, { dateOfBirth: null, casteId: null, age: null }]) {
+    const r = staffParticipantSchema.safeParse(staffSchool(blank));
+    assert.ok(r.success, JSON.stringify(r.error?.issues));
+    assert.equal(r.data.dateOfBirth, null);
+    assert.equal(r.data.casteId, null);
+    assert.equal(r.data.age, null);
+    assert.equal(r.data.contactNumber, null);
+    assert.equal(r.data.otherCasteName, undefined);
+  }
+});
+
+test("staff registration: every field filled, Age kept as a number", () => {
+  const r = staffParticipantSchema.safeParse(staffSchool({
+    dateOfBirth: "2013-03-03", casteId: "7", age: "12", contactNumber: "9876543210",
+  }));
+  assert.ok(r.success, JSON.stringify(r.error?.issues));
+  assert.deepEqual([r.data.dateOfBirth, r.data.casteId, r.data.age, r.data.contactNumber], ["2013-03-03", 7, 12, "9876543210"]);
+  assert.equal(staffParticipantSchema.safeParse(staffSchool({ age: 9 })).data.age, 9);
+});
+
+test("staff registration: a given Age must be a whole number from 1 to 100", () => {
+  for (const bad of [0, -3, 101, 12.5, "12.5", "abc", "1e2", true]) {
+    assert.deepEqual(staffIssues(staffSchool({ age: bad })), ["age"], String(bad));
+  }
+});
+
+test("staff registration: a given Date of Birth and caste are still checked", () => {
+  assert.deepEqual(staffIssues(staffSchool({ dateOfBirth: "2013-02-30" })), ["dateOfBirth"]);
+  assert.deepEqual(staffIssues(staffSchool({ dateOfBirth: "2999-01-01" })), ["dateOfBirth"]);
+  assert.deepEqual(staffIssues(staffSchool({ casteId: "OTHER" })), ["otherCasteName"]);
+  const other = staffParticipantSchema.safeParse(staffSchool({ casteId: "OTHER", otherCasteName: "Lingayat" }));
+  assert.equal(other.data.otherCasteName, "Lingayat");
+  assert.deepEqual(staffIssues(staffSchool({ casteId: "xyz" })), ["casteId"]);
+});
+
+test("staff registration: the other mandatory fields stay mandatory", () => {
+  const r = staffIssues({ course: "SCHOOL_STUDENT", declarationAccepted: true });
+  for (const f of ["name", "gender", "standard", "parentGuardianName"]) assert.ok(r.includes(f), f);
+});
+
+test("the public school form still requires Date of Birth and caste, and ignores Age", () => {
+  const pub = (over) => participantSchema.safeParse(staffSchool(over));
+  const issues = pub({}).error.issues.map((i) => i.path.join("."));
+  assert.ok(issues.includes("dateOfBirth") && issues.includes("casteId"));
+  const ok = pub({ dateOfBirth: "2013-03-03", casteId: 7, age: 12 });
+  assert.ok(ok.success);
+  assert.equal("age" in ok.data, false);
 });

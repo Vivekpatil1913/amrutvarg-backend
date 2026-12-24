@@ -161,6 +161,69 @@ export const collegeImportSchema = collegeParticipantFields
   })
   .superRefine(collegeRule);
 
+// ── Staff "Register Student" (admin panel) ──────────────────────────────────
+// The school form a District / Divisional Manager fills in. The same rules as
+// the public school form, except that Date of Birth and Category / Caste are
+// OPTIONAL and there is an optional Age. The public form and the Excel import
+// keep their own rules above.
+//
+// A blank optional field is stored as null, so the record shows it as "not
+// given" rather than leaving the key out.
+export const STAFF_AGE = { min: 1, max: 100 };
+
+const blankToNull = (v) => (v === undefined || v === null || (typeof v === "string" && v.trim() === "") ? null : v);
+
+const optionalDateOfBirth = z.preprocess(blankToNull, dateOfBirth.nullable());
+
+const optionalAge = z.preprocess(
+  (v) => {
+    const b = blankToNull(v);
+    return typeof b === "string" && /^\s*\d+\s*$/.test(b) ? Number(b) : b;
+  },
+  z.number({ invalid_type_error: "Age must be a whole number" })
+    .int("Age must be a whole number")
+    .min(STAFF_AGE.min, `Age must be between ${STAFF_AGE.min} and ${STAFF_AGE.max}`)
+    .max(STAFF_AGE.max, `Age must be between ${STAFF_AGE.min} and ${STAFF_AGE.max}`)
+    .nullable()
+);
+
+const optionalCasteId = z.preprocess(
+  blankToNull,
+  z.union(
+    [z.literal(OTHER_CASTE), z.coerce.number().int().positive()],
+    { errorMap: () => ({ message: "Choose a category / caste from the list" }) }
+  ).nullable()
+);
+
+// As casteRule, with "not given" allowed: no caste carries no typed name.
+const optionalCasteRule = (v, ctx) => {
+  if (v.casteId === null) {
+    v.otherCasteName = undefined;
+    return;
+  }
+  casteRule(v, ctx);
+};
+
+export const staffSchoolParticipantSchema = schoolParticipantFields
+  .extend({
+    dateOfBirth: optionalDateOfBirth,
+    casteId: optionalCasteId,
+    age: optionalAge,
+  })
+  .superRefine(optionalCasteRule);
+
+// What the staff endpoint accepts: a school student by the staff rules above;
+// any other payload by the public rules, unchanged.
+export const staffParticipantSchema = z.custom().transform((v, ctx) => {
+  const branch = v && typeof v === "object" && v.course === "SCHOOL_STUDENT" ? staffSchoolParticipantSchema : collegeParticipant;
+  const r = branch.safeParse(v);
+  if (!r.success) {
+    r.error.issues.forEach((i) => ctx.addIssue(i));
+    return z.NEVER;
+  }
+  return r.data;
+});
+
 export { GENDERS, COLLEGE_COURSES, MOBILE, EMAIL, PIN, isRealDate, isPastDate };
 
 // Branch on the same signal the browser uses to build the payload. A plain

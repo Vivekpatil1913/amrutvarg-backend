@@ -11,7 +11,7 @@ import {
 import path from "path";
 import { env } from "../../config/env.js";
 import { isFormActive } from "../forms/forms.routes.js";
-import { participantSchema, organizerSchema, leaderSchema, OTHER_CASTE } from "../forms/submission.schema.js";
+import { participantSchema, staffParticipantSchema, organizerSchema, leaderSchema, OTHER_CASTE } from "../forms/submission.schema.js";
 import { resolveByName } from "../masters/geo.validate.js";
 import { scopeOf, scopeSql, scopeDistrictIds, assertInScope } from "../../lib/scope.js";
 import { summarise, publicRows } from "../varg-activities/activities.import.js";
@@ -81,6 +81,13 @@ async function assertVargExists(vargId) {
 // the master is renamed or deleted later. Returns the data to store and the
 // values for the dedicated columns.
 async function withCaste(data) {
+  // Staff registrations may leave the caste out (staffSchoolParticipantSchema).
+  if (data.casteId === null) {
+    return {
+      data: { ...data, casteNameMr: null, casteNameEn: null },
+      columns: { contact_number: data.contactNumber ?? null, caste_id: null, other_caste_name: null },
+    };
+  }
   if (data.casteId === OTHER_CASTE) {
     return {
       data: { ...data, casteNameMr: "इतर", casteNameEn: "Other" },
@@ -311,7 +318,7 @@ async function assertSubmissionInScope(user, row) {
 // varg is required here, and must be inside the caller's jurisdiction.
 router.post("/register-participant", requireStaff, asyncHandler(async (req, res) => {
   if (!req.body || typeof req.body !== "object") throw new AppError("VALIDATION_ERROR", "Invalid form data", 422);
-  const { data, columns } = await withCaste(check(participantSchema, req.body));
+  const { data, columns } = await withCaste(check(staffParticipantSchema, req.body));
   if (!data.amrutVargId) throw validation([{ field: "amrutVargId", message: "Choose the Amrut Varg to register the student in" }]);
   const varg = await queryOne(
     `SELECT id, district_id FROM vargs WHERE id = $1 AND is_active = TRUE AND deleted_at IS NULL`,
