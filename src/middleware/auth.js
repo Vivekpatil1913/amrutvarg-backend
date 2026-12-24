@@ -62,9 +62,17 @@ export async function attachUser(req, res, next) {
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const VIEWER_WRITE_ALLOWED = /^\/(auth(\/|$)|admin\/import-report\.xlsx\/?$)/;
 export const VIEWER_FORBIDDEN = "Viewer accounts are view-only: this change is not allowed";
+// A viewer sees the Overview and Operations screens only. The Governance
+// screens (Users & Roles, Audit Log, Website Settings) are hidden from it, and
+// their APIs, which hold staff names, emails, phone numbers and activity, are
+// not read by any screen a viewer may open, so they are closed to it outright.
+const VIEWER_HIDDEN = /^\/admin\/(users|audit-logs|settings)(\/|$)/;
+export const VIEWER_HIDDEN_MESSAGE = "This section is not available to Viewer accounts";
 
 export function viewerReadOnly(req, _res, next) {
-  if (!req.user || !isViewerRole(req.user.role) || READ_METHODS.has(req.method)) return next();
+  if (!req.user || !isViewerRole(req.user.role)) return next();
+  if (VIEWER_HIDDEN.test(req.path)) return next(forbidden(VIEWER_HIDDEN_MESSAGE));
+  if (READ_METHODS.has(req.method)) return next();
   if (VIEWER_WRITE_ALLOWED.test(req.path)) return next();
   if (/^\/admin(\/|$)/.test(req.path)) return next(forbidden(VIEWER_FORBIDDEN));
   req.user = undefined;

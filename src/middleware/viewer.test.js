@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { viewerReadOnly, requireStaff, VIEWER_FORBIDDEN } from "./auth.js";
+import { viewerReadOnly, requireStaff, VIEWER_FORBIDDEN, VIEWER_HIDDEN_MESSAGE } from "./auth.js";
 import { pool } from "../db/pool.js";
 import { ROLES, isStateRole, isStaffRole, scopeOf, ACTING_STATE_ROLES, STAFF_ROLES } from "../lib/scope.js";
 
@@ -18,7 +18,7 @@ const run = (role, method, path) => {
 };
 
 test("a viewer may read anything", () => {
-  for (const path of ["/admin/vargs", "/admin/users", "/admin/varg-activities/export.csv", "/admin/vargs/4/students/export"]) {
+  for (const path of ["/admin/vargs", "/admin/dashboard", "/admin/varg-activities/export.csv", "/admin/vargs/4/students/export", "/admin/users-x"]) {
     for (const method of ["GET", "HEAD", "OPTIONS"]) {
       const { req, err } = run(ROLES.VIEWER, method, path);
       assert.equal(err, undefined, `${method} ${path}`);
@@ -29,7 +29,7 @@ test("a viewer may read anything", () => {
 
 test("a viewer's writes under /admin are refused with 403", () => {
   for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-    for (const path of ["/admin/vargs", "/admin/vargs/4", "/admin/users", "/admin/submissions/register-participant", "/admin/notifications/read-all"]) {
+    for (const path of ["/admin/vargs", "/admin/vargs/4", "/admin/grievances/3", "/admin/submissions/register-participant", "/admin/notifications/read-all"]) {
       const { err } = run(ROLES.VIEWER, method, path);
       assert.equal(err?.status, 403, `${method} ${path}`);
       assert.equal(err.message, VIEWER_FORBIDDEN);
@@ -45,6 +45,19 @@ test("a viewer may list and open registered students but not update or delete th
     for (const path of ["/admin/registered-students/registration/5", "/admin/registered-students/varg_sheet/5"]) {
       assert.equal(run(ROLES.VIEWER, method, path).err?.status, 403, `${method} ${path}`);
     }
+  }
+});
+
+test("the Governance APIs (users, audit log, settings) are closed to a viewer, reads included", () => {
+  for (const path of ["/admin/users", "/admin/users/3", "/admin/audit-logs", "/admin/audit-logs/export", "/admin/settings", "/admin/settings/bulk"]) {
+    for (const method of ["GET", "POST", "PUT", "DELETE"]) {
+      const { err } = run(ROLES.VIEWER, method, path);
+      assert.equal(err?.status, 403, `${method} ${path}`);
+      assert.equal(err.message, VIEWER_HIDDEN_MESSAGE);
+    }
+  }
+  for (const role of [ROLES.SUPERADMIN, ROLES.ADMIN]) {
+    assert.equal(run(role, "GET", "/admin/users").err, undefined, role);
   }
 });
 
