@@ -4,6 +4,7 @@ import { requireAdmin } from "../../middleware/auth.js";
 import { asyncHandler, success, validation, notFound } from "../../lib/errors.js";
 import { DEFAULT_DIRECTORY } from "./directory.defaults.js";
 import { parseDirectory, issuesOf } from "./directory.schema.js";
+import { getStatePhone } from "../contacts/statePhone.js";
 
 const router = Router();
 
@@ -25,11 +26,12 @@ const withDefaults = (value) =>
 // The whole record is public: it is page wording, and the roles list is what
 // the site needs to label and order the contact cards. Nothing here is
 // admin-only, so unlike the other sections there is nothing to strip.
-function toPublic(config) {
+// links.state_phone is filled in from the CMS-managed contact number.
+function toPublic(config, statePhone) {
   return {
     text: config.text ?? {},
     roles: config.roles ?? [],
-    links: config.links ?? {},
+    links: { ...config.links, state_phone: statePhone },
   };
 }
 
@@ -38,9 +40,10 @@ function toPublic(config) {
 router.get(
   "/public",
   asyncHandler(async (req, res) => {
-    const row = await ensureRow();
-    res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
-    return success(res, toPublic(withDefaults(row?.published)));
+    const [row, { phone }] = await Promise.all([ensureRow(), getStatePhone()]);
+    // Carries a phone number, so it is never cached (see contacts.routes.js).
+    res.set("Cache-Control", "no-store");
+    return success(res, toPublic(withDefaults(row?.published), phone));
   })
 );
 

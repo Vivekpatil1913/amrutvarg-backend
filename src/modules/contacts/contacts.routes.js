@@ -6,7 +6,9 @@ import {
 } from "../../lib/errors.js";
 import { validateGeo, validateDistrictList } from "../masters/geo.validate.js";
 import { DEFAULT_DIRECTORY } from "../directory/directory.defaults.js";
-import { contactSchema, issuesOf } from "./contacts.schema.js";
+import { audit } from "../../lib/audit.js";
+import { contactSchema, statePhoneSchema, issuesOf } from "./contacts.schema.js";
+import { getStatePhone, setStatePhone, clearStatePhone } from "./statePhone.js";
 
 const router = Router();
 
@@ -39,6 +41,14 @@ async function relationIssues(d) {
 }
 
 // ── Public ──────────────────────────────────────────────────────────────────
+// Never cached: a number changed or removed in the CMS must stop being dialled
+// from the next page view, not whenever a browser or CloudFront lets go of it.
+
+router.get("/public/state", asyncHandler(async (req, res) => {
+  const { phone } = await getStatePhone();
+  res.set("Cache-Control", "no-store");
+  return success(res, { phone });
+}));
 
 router.get(
   "/public",
@@ -68,9 +78,10 @@ router.get(
     const rows = await query(
       `SELECT id, division_mr, division_en, role, districts, name, email, phone, display_order
        FROM district_contacts WHERE ${conditions.join(" AND ")}
-       ORDER BY division_mr, display_order, role`,
+       ORDER BY division_mr, display_order, role, id`,
       params
     );
+    res.set("Cache-Control", "no-store");
     return success(res, rows);
   })
 );
@@ -85,6 +96,7 @@ router.get(
     const pageSize = Math.min(100, Math.max(1, parseInt(req.query.limit || "25")));
     const search = (req.query.search || "").trim();
     const division = req.query.division || "";
+    const role = req.query.role || "";
     const trash = req.query.trash === "true";
     const offset = (page - 1) * pageSize;
 
@@ -94,12 +106,16 @@ router.get(
     if (search) {
       params.push(`%${search}%`);
       conditions.push(
-        `(name ILIKE $${params.length} OR email ILIKE $${params.length})`
+        `(name ILIKE $${params.length} OR email ILIKE $${params.length} OR phone ILIKE $${params.length})`
       );
     }
     if (division) {
       params.push(division);
       conditions.push(`division_mr = $${params.length}`);
+    }
+    if (role) {
+      params.push(role);
+      conditions.push(`role = $${params.length}`);
     }
 
     const where = `WHERE ${conditions.join(" AND ")}`;
@@ -110,7 +126,7 @@ router.get(
     params.push(pageSize, offset);
     const rows = await query(
       `SELECT * FROM district_contacts ${where}
-       ORDER BY division_mr, display_order, role
+       ORDER BY division_mr, display_order, role, id
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
@@ -118,8 +134,34 @@ router.get(
   })
 );
 
-// Declared before "/:id" so the literal path is not swallowed by the
-// parameterised one. The editor builds its Role picker from this, so the two
+// The State / Main contact number. PUT adds it or replaces it; DELETE takes it
+// off the website. Like "/roles" below, declared before "/:id" so the literal
+// path is not swallowed by the parameterised one.
+router.get("/state", requireAdmin, asyncHandler(async (req, res) =>
+  success(res, await getStatePhone())
+));
+
+router.put("/state", requireAdmin, asyncHandler(async (req, res) => {
+  const parsed = statePhoneSchema.safeParse(req.body);
+  if (!parsed.success) throw validation(issuesOf(parsed.error));
+
+  const before = await getStatePhone();
+  const saved = await setStatePhone(parsed.data.phone);
+  await audit(req, before.phone ? "contact.state.update" : "contact.state.create", "state_contact", null, {
+    from: before.phone, to: saved.phone,
+  });
+  return success(res, saved);
+}));
+
+router.delete("/state", requireAdmin, asyncHandler(async (req, res) => {
+  const before = await getStatePhone();
+  if (!before.phone) throw notFound("State contact number");
+  await clearStatePhone();
+  await audit(req, "contact.state.delete", "state_contact", null, { from: before.phone });
+  return success(res, { phone: "", deleted: true });
+}));
+
+// The editor builds its Role picker from this, so the two
 // sides cannot disagree about what is valid.
 router.get("/roles", requireAdmin, asyncHandler(async (req, res) =>
   success(res, { roles: await roleOptions() })
@@ -143,11 +185,12 @@ router.post("/", requireAdmin, asyncHandler(async (req, res) => {
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
     [d.division_mr, d.division_en, d.role, d.districts, d.name, d.email, d.phone, d.is_active, d.display_order]
   );
+  await audit(req, "contact.create", "contact", row.id, { name: row.name, role: row.role, phone: row.phone });
   return success(res, row, 201);
 }));
 
 router.put("/:id", requireAdmin, asyncHandler(async (req, res) => {
-  const existing = await queryOne(`SELECT id FROM district_contacts WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
+  const existing = await queryOne(`SELECT id, phone FROM district_contacts WHERE id = $1 AND deleted_at IS NULL`, [req.params.id]);
   if (!existing) throw notFound("Contact");
   const parsed = contactSchema.safeParse(req.body);
   if (!parsed.success) throw validation(issuesOf(parsed.error));
@@ -159,12 +202,14 @@ router.put("/:id", requireAdmin, asyncHandler(async (req, res) => {
     `UPDATE district_contacts SET division_mr=$1, division_en=$2, role=$3, districts=$4, name=$5, email=$6, phone=$7, is_active=$8, display_order=$9, updated_at=NOW() WHERE id=$10 RETURNING *`,
     [d.division_mr, d.division_en, d.role, d.districts, d.name, d.email, d.phone, d.is_active, d.display_order, req.params.id]
   );
+  await audit(req, "contact.update", "contact", row.id, { name: row.name, role: row.role, from: existing.phone, to: row.phone });
   return success(res, row);
 }));
 
 router.delete("/:id", requireAdmin, asyncHandler(async (req, res) => {
   const [row] = await query(`UPDATE district_contacts SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [req.params.id]);
   if (!row) throw notFound("Contact");
+  await audit(req, "contact.delete", "contact", row.id);
   return success(res, { id: row.id, deleted: true });
 }));
 

@@ -109,9 +109,21 @@ test("a +91 country code is removed", () => {
 // The number that made a naive prefix-strip wrong: it is ten digits and starts
 // with 91, so removing the leading 91 would corrupt a valid number.
 test("a ten-digit number starting with 91 is not mistaken for a country code", () => {
-  const r = parse({ phone: "9112227668" });
+  const r = parse({ phone: "9123456780" });
   assert.equal(r.success, true);
-  assert.equal(r.data.phone, "9112227668");
+  assert.equal(r.data.phone, "9123456780");
+});
+
+test("every usual way of writing an Indian number is stored the same way", () => {
+  for (const typed of ["+919123456780", "+91 91234 56780", "91-91234-56780", "091 9123456780", "0091 9123456780", "09123456780", "(+91) 91234.56780"]) {
+    const r = parse({ phone: typed });
+    assert.equal(r.success, true, typed);
+    assert.equal(r.data.phone, "9123456780", typed);
+  }
+});
+
+test("letters among ten digits are rejected, not silently dropped", () => {
+  assert.equal(parse({ phone: "98765abc43210" }).success, false);
 });
 
 test("too few digits is rejected", () => {

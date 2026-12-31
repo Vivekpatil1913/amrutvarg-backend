@@ -151,24 +151,18 @@ test("an empty submit link is allowed — it hides the button", () => {
   assert.equal(parseDirectory(c).success, true);
 });
 
-test("the state phone must be ten digits", () => {
+// The number is managed under Contact Numbers; a second copy here is what let
+// the page and the footer disagree.
+test("a state phone sent with the page wording is dropped, never stored", () => {
   const c = clone();
-  c.links.state_phone = "91122";
+  c.links.state_phone = "9000011111";
   const r = parseDirectory(c);
-  assert.equal(r.success, false);
-  assert.ok(r.error.issues.some((i) => i.path.join(".") === "links.state_phone"));
+  assert.equal(r.success, true);
+  assert.equal("state_phone" in r.data.links, false);
 });
 
-test("a phone with punctuation is rejected", () => {
-  const c = clone();
-  c.links.state_phone = "+91 91122 27668";
-  assert.equal(parseDirectory(c).success, false);
-});
-
-test("an empty state phone is allowed — it drops the footer link", () => {
-  const c = clone();
-  c.links.state_phone = "";
-  assert.equal(parseDirectory(c).success, true);
+test("no phone number ships in the default configuration", () => {
+  assert.doesNotMatch(JSON.stringify(DEFAULT_DIRECTORY), /[0-9]{10}/);
 });
 
 test("text is trimmed on the way in", () => {

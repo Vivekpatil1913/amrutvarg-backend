@@ -2,7 +2,7 @@
 //
 // Mirrors what the site ships hardcoded in translations.js. The contact cards
 // themselves are not here — they live in the `district_contacts` table and are
-// edited under Content > District Contacts. This record is the wording around
+// edited under Content > Contact Numbers. This record is the wording around
 // them: the heading, the filter labels, the role badges and the footer note.
 //
 // Three labels are templates rather than plain strings because the page has to
@@ -85,7 +85,7 @@ export const DEFAULT_DIRECTORY = {
     // Respondent link of the District Officer Google Form. Empty hides the
     // button entirely, which is how the site ships today.
     submit_form_url: "",
-    // Printed in the footer note and dialled by the tel: link beside it.
-    state_phone: "9112227668",
+    // The state contact number is not here: it is one CMS-managed value for the
+    // whole site (modules/contacts/statePhone.js).
   },
 };

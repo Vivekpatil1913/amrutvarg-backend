@@ -10,19 +10,44 @@ import { z } from "zod";
 // belongs to it, that the role exists in the Directory section — need the
 // database and are checked in the route.
 
-// Digits only, with an optional country code removed. The length test is what
-// decides a "91" prefix is a country code: 9112227668 is itself a valid
-// ten-digit number, and stripping its leading 91 would quietly corrupt it.
+// Digits only, with an optional country code or trunk 0 removed. The length
+// test is what decides a "91" prefix is a country code: a ten-digit number can
+// itself start with 91, and stripping that would quietly corrupt it.
 export const normalisePhone = (value) => {
   const digits = String(value ?? "").replace(/\D/g, "");
   if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
   if (digits.length === 13 && digits.startsWith("091")) return digits.slice(3);
+  if (digits.length === 14 && digits.startsWith("0091")) return digits.slice(4);
+  if (digits.length === 11 && digits.startsWith("0")) return digits.slice(1);
   return digits;
 };
+
+export const isTenDigits = (value) => /^[0-9]{10}$/.test(value);
+
+// What a phone number may be typed with. normalisePhone drops everything else,
+// so without this "98765abc43210" would be stored as a number nobody typed.
+const PHONE_CHARS = /^[0-9+\-\s().]*$/;
+const PHONE_MESSAGE = "Enter a 10-digit mobile number";
 
 const optionalText = (max) => z.string().trim().max(max, `Cannot exceed ${max} characters`);
 const requiredText = (max, label) =>
   z.string().trim().min(1, `${label} is required`).max(max, `${label} cannot exceed ${max} characters`);
+
+// A ten-digit number, or empty.
+export const optionalPhone = optionalText(20)
+  .refine((v) => PHONE_CHARS.test(v), PHONE_MESSAGE)
+  .transform(normalisePhone)
+  .refine((v) => v === "" || isTenDigits(v), PHONE_MESSAGE);
+
+// The State / Main contact number. Required: removing it is its own action
+// (DELETE), so a blank save is a mistake and not a way to take it off the site.
+export const statePhoneSchema = z.object({
+  phone: z
+    .string({ required_error: "Phone number is required", invalid_type_error: PHONE_MESSAGE })
+    .trim()
+    .min(1, "Phone number is required")
+    .pipe(optionalPhone.refine((v) => v !== "", PHONE_MESSAGE)),
+});
 
 export const contactSchema = z.object({
   division_mr: requiredText(100, "Division (Marathi)"),
@@ -39,10 +64,7 @@ export const contactSchema = z.object({
   email: optionalText(200)
     .refine((v) => v === "" || z.string().email().safeParse(v).success, "Enter a valid email address")
     .default(""),
-  phone: optionalText(20)
-    .transform(normalisePhone)
-    .refine((v) => v === "" || /^[0-9]{10}$/.test(v), "Enter a 10-digit mobile number")
-    .default(""),
+  phone: optionalPhone.default(""),
   is_active: z.boolean().default(true),
   display_order: z.coerce
     .number({ invalid_type_error: "Display order must be a number" })

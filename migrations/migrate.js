@@ -44,6 +44,9 @@ async function main() {
     const vargStudents = readFileSync(resolve(__dir, "../src/db/vargStudentsLeader.sql"), "utf-8");
     await appPool.query(vargStudents);
     console.log("✓ Varg student Sr. No. / Age / Leader columns applied");
+    const statePhone = readFileSync(resolve(__dir, "../src/db/statePhone.sql"), "utf-8");
+    await appPool.query(statePhone);
+    console.log("✓ State contact number kept in one place");
   } finally {
     await appPool.end();
   }

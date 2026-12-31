@@ -113,13 +113,8 @@ export const directorySchema = z.object({
   links: z.object({
     official_url: linkUrl,
     submit_form_url: linkUrl,
-    // Indian mobile number, or empty to drop the footer note's phone link.
-    state_phone: z
-      .string()
-      .trim()
-      .max(15)
-      .refine((v) => v === "" || /^[0-9]{10}$/.test(v), "Enter a 10-digit mobile number")
-      .default(""),
+    // links.state_phone was once part of this record. It is dropped if an older
+    // client still sends it, so a page save can never overwrite the live number.
   }),
 });
 

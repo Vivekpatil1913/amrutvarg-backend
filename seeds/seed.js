@@ -162,7 +162,9 @@ async function seedSettings() {
     { key: "site_title_en", value: "Amrut Varg", label: "Site Title (English)", group: "general" },
     { key: "site_tagline_mr", value: "महाराष्ट्रातील युवा घडविण्याचा कार्यक्रम", label: "Tagline (Marathi)", group: "general" },
     { key: "site_tagline_en", value: "Building Youth of Maharashtra", label: "Tagline (English)", group: "general" },
-    // Contact
+    // Contact. A starting value for a new database only: the live number is
+    // managed under Content > Contact Numbers, and an existing row is never
+    // overwritten (see the guard above and ON CONFLICT DO NOTHING below).
     { key: "state_coordinator_phone", value: "9112227668", label: "State Coordinator Phone", group: "contact" },
     { key: "contact_email", value: "amrutvarg@mahaamrut.org.in", label: "Contact Email", group: "contact" },
     // Official Links
